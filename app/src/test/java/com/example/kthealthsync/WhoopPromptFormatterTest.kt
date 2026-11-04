@@ -146,6 +146,10 @@ class WhoopPromptFormatterTest {
         org.junit.Assert.assertTrue(prompt.contains("RETRIEVE & STATE TRACKED BEHAVIORS FIRST"))
         org.junit.Assert.assertTrue(prompt.contains("LOG ONLY MY ACTIVELY TRACKED BEHAVIORS"))
         org.junit.Assert.assertTrue(prompt.contains("STRICTLY DO NOT ADD UNTRACKED BEHAVIORS"))
+        org.junit.Assert.assertTrue(prompt.contains("EVIDENCE REQUIRED"))
+        org.junit.Assert.assertTrue(prompt.contains("LEAVE UNSUPPORTED BEHAVIORS UNANSWERED"))
+        org.junit.Assert.assertTrue(prompt.contains("do not fill it in or change any existing answer"))
+        org.junit.Assert.assertFalse(prompt.contains("Log them as NO (did not consume / did not occur)"))
         org.junit.Assert.assertTrue(prompt.contains("DO NOT ask for confirmation"))
         // Verify totals
         org.junit.Assert.assertTrue(prompt.contains("Calories: 2503 kcal"))

@@ -10,7 +10,7 @@ object WhoopPromptFormatter {
     private val CZ_DATE_REGEX = "\\d{2}\\.\\d{2}\\.\\d{4}".toRegex()
 
     /**
-     * Formats daily nutrition and lifestyle data into an unambiguous, tool-executable prompt
+     * Formats daily nutrition data into an unambiguous, tool-executable prompt
      * optimized for the Whoop AI Coach to log Whoop Journal behaviors based on the daily summary and food log.
      */
     fun formatWhoopBehaviorsPrompt(
@@ -40,8 +40,8 @@ object WhoopPromptFormatter {
         sb.appendLine("MANDATORY INSTRUCTIONS FOR WHOOP AI COACH:")
         sb.appendLine("1. RETRIEVE & STATE TRACKED BEHAVIORS FIRST: Before logging or updating any entries, retrieve my current Whoop Journal configuration/entry for $isoDate. In your initial response, explicitly list all behaviors that I actively track.")
         sb.appendLine("2. LOG ONLY MY ACTIVELY TRACKED BEHAVIORS: Cross-reference ONLY the behaviors I actively track against the daily summary and food log below:")
-        sb.appendLine("   - For behaviors consumed or present in today's food log (e.g. food groups, nutrients, meal timing, caffeine, alcohol, hydration, supplements): Log them as YES with the exact value, count, dose, or timing.")
-        sb.appendLine("   - For tracked behaviors NOT consumed or absent from today's food log: Log them as NO (did not consume / did not occur).")
+        sb.appendLine("   - EVIDENCE REQUIRED: Answer a tracked behavior only when the supplied nutrition summary and food log provide enough evidence to determine it. Record YES or NO and any value, count, dose, or timing only to the extent supported by that evidence.")
+        sb.appendLine("   - LEAVE UNSUPPORTED BEHAVIORS UNANSWERED: If a behavior cannot be reliably determined from these records, do not fill it in or change any existing answer. Do not guess, infer unrelated activities, or treat a behavior's absence from the food log as proof that it did not occur.")
         sb.appendLine("3. STRICTLY DO NOT ADD UNTRACKED BEHAVIORS: Under NO circumstances should you add, activate, or enable new behaviors to my Whoop Journal that I do not already track. If an item in the log is NOT currently tracked by me, IGNORE IT COMPLETELY.")
         sb.appendLine("4. NO CONFIRMATION NEEDED: DO NOT ask for confirmation. DO NOT ask \"Do you want me to log X?\". Proceed immediately with tool calls.")
         sb.appendLine()

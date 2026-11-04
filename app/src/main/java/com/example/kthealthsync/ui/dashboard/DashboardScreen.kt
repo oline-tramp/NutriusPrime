@@ -39,7 +39,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -144,7 +143,7 @@ fun DashboardScreen(
 
     val today = LocalCalendarDay.current.date
     val isToday = selectedDate == today
-    val dateDisplay = dateLabel(selectedDate, today, strings)
+    val dateDisplay = dateLabel(selectedDate, today, strings, compact = true)
     val canGoForward = selectedDate.isBefore(today)
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 40.dp.toPx() }
@@ -162,7 +161,7 @@ fun DashboardScreen(
                         IconButton(onClick = { viewModel.prevDay() }) {
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous Day")
                         }
-                        TextButton(modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp), onClick = {
+                        TextButton(contentPadding = PaddingValues(0.dp), onClick = {
                             val dialog = DatePickerDialog(
                                 context,
                                 { _, year, month, dayOfMonth ->
@@ -179,9 +178,7 @@ fun DashboardScreen(
                             }
                             dialog.show()
                         }) {
-                            Text(dateDisplay.replaceFirst(", ", "\n"), color = Color.White,
-                                fontSize = 14.sp, lineHeight = 17.sp, maxLines = 2,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            Text(dateDisplay, color = Color.White, fontSize = 20.sp, maxLines = 1)
                         }
                         IconButton(
                             onClick = { viewModel.nextDay() },
@@ -221,22 +218,14 @@ fun DashboardScreen(
                             modifier = Modifier.rotate(iconRotation)
                         )
                     }
-                    var moreExpanded by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(onClick = { moreExpanded = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = strings.moreActions)
-                        }
-                        DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
-                            DropdownMenuItem(text = { Text(strings.shareDayTitle) }, onClick = {
-                                moreExpanded = false
-                                if (uiState is DashboardUiState.Success) showShareDialog = true
-                                else Toast.makeText(context, strings.noDiaryEntries, Toast.LENGTH_SHORT).show()
-                            }, leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) })
-                            DropdownMenuItem(text = { Text("Debug") }, onClick = {
-                                moreExpanded = false
-                                onDebugClick()
-                            }, leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) })
-                        }
+                    IconButton(onClick = {
+                        if (uiState is DashboardUiState.Success) showShareDialog = true
+                        else Toast.makeText(context, strings.noDiaryEntries, Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Default.Share, contentDescription = strings.shareDayTitle)
+                    }
+                    IconButton(onClick = onDebugClick) {
+                        Icon(Icons.Default.Info, contentDescription = "Debug")
                     }
                     IconButton(onClick = onSettingsClick) {
                         Icon(Icons.Default.Settings, contentDescription = strings.settingsTitle)
@@ -422,11 +411,6 @@ fun DashboardScreen(
                     .padding(top = 16.dp, bottom = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (!isToday) {
-                    TextButton(onClick = { viewModel.selectToday() }, modifier = Modifier.align(Alignment.End)) {
-                        Text(strings.dateToday)
-                    }
-                }
                 when (val state = uiState) {
                     is DashboardUiState.Loading -> {
                         DashboardSkeleton(rememberShimmerBrush())
@@ -822,6 +806,16 @@ fun DashboardScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // Overlay: switching between Today and history must not move the diary content.
+            if (!isToday) {
+                TextButton(
+                    onClick = { viewModel.selectToday() },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 4.dp)
+                ) {
+                    Text(strings.dateToday)
                 }
             }
 

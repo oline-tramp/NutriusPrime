@@ -49,7 +49,6 @@ data class AppStrings(
     val dateYesterday: String,
     val dateTomorrow: String,
     val chooseAnotherDate: String,
-    val moreActions: String,
 
     // Meal Selector
     val mealTimeLabel: String,
@@ -209,7 +208,6 @@ val RuStrings = AppStrings(
     dateYesterday = "Вчера",
     dateTomorrow = "Завтра",
     chooseAnotherDate = "Выбрать другую дату...",
-    moreActions = "Другие действия",
 
     mealTimeLabel = "Приём пищи",
     chooseMeal = "Выберите приём",
@@ -357,7 +355,6 @@ val CsStrings = AppStrings(
     dateYesterday = "Včera",
     dateTomorrow = "Zítra",
     chooseAnotherDate = "Vybrat jiné datum...",
-    moreActions = "Další akce",
 
     mealTimeLabel = "Jídlo",
     chooseMeal = "Vyberte jídlo",
@@ -505,7 +502,6 @@ val EnStrings = AppStrings(
     dateYesterday = "Yesterday",
     dateTomorrow = "Tomorrow",
     chooseAnotherDate = "Choose another date...",
-    moreActions = "More actions",
 
     mealTimeLabel = "Meal",
     chooseMeal = "Select meal",
