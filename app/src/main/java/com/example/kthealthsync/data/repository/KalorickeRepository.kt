@@ -507,7 +507,7 @@ class KalorickeRepository(
     suspend fun addPersonalMeal(request: com.google.gson.JsonObject): AddFoodResponse =
         executeWithRetry(operationName = "addPersonalMeal", retryTransientErrors = false) { cookie ->
             api.addPersonalMeal(request, cookie)
-        }
+        }.also { if (it.code == null || it.code == 0) DiaryUpdateEvents.notifyDiaryUpdated() }
 
     suspend fun editPersonalMealEntry(oldEntryId: String, request: com.google.gson.JsonObject): com.example.kthealthsync.domain.model.DiaryEditResult {
         require(oldEntryId.isNotBlank()) { "Missing diary entry ID" }
@@ -592,13 +592,13 @@ class KalorickeRepository(
     suspend fun addFoodstuff(request: AddFoodRequest): AddFoodResponse {
         return executeWithRetry(operationName = "addFoodstuff", retryTransientErrors = false) { cookieParam ->
             api.addFoodstuff(request, cookieParam)
-        }
+        }.also { if (it.code == null || it.code == 0 || it.code == 200) DiaryUpdateEvents.notifyDiaryUpdated() }
     }
 
     suspend fun addCustomFood(request: AddCustomFoodRequest): AddFoodResponse {
         return executeWithRetry(operationName = "addCustomFood", retryTransientErrors = false) { cookieParam ->
             api.addCustomFood(request, cookieParam)
-        }
+        }.also { if (it.code == null || it.code == 0 || it.code == 200) DiaryUpdateEvents.notifyDiaryUpdated() }
     }
 
     /**
@@ -715,6 +715,7 @@ class KalorickeRepository(
                     DebugLogger.addActionLog("Failed to move edited entry $oldEntryId: ${e.message}")
                 }
             }
+            DiaryUpdateEvents.notifyDiaryUpdated()
             return DiaryEditResult.SUCCESS
         }
 
@@ -751,6 +752,7 @@ class KalorickeRepository(
             }
             check(resp.code == 0 || resp.code == null) { resp.message ?: "Delete rejected (code=${resp.code})" }
             DebugLogger.addActionLog("Deleted ${validIds.size} diary entries: $joined (code=${resp.code}, msg=${resp.message})")
+            DiaryUpdateEvents.notifyDiaryUpdated()
             Result.success(Unit)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -776,6 +778,7 @@ class KalorickeRepository(
                 }
                 check(resp.code == 0 || resp.code == null) { resp.message ?: "Move rejected (code=${resp.code})" }
                 DebugLogger.addActionLog("Moved diary entry $id to time=$targetTimeId, date=$dateParam (code=${resp.code})")
+                DiaryUpdateEvents.notifyDiaryUpdated()
             }
             Result.success(Unit)
         } catch (e: Exception) {

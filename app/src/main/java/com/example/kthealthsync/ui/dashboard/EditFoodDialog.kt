@@ -41,7 +41,9 @@ import com.example.kthealthsync.domain.model.PersonalMealForm
 import com.example.kthealthsync.domain.util.MealTimeUtils
 import com.example.kthealthsync.domain.util.NutrientParser
 import java.time.LocalDate
-import java.time.ZonedDateTime
+import com.example.kthealthsync.domain.time.LocalCalendarDay
+import com.example.kthealthsync.domain.time.dateLabel
+import com.example.kthealthsync.NutriusApplication
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
@@ -111,7 +113,7 @@ private fun parseInitialAmountAndUnit(unitStr: String?): Pair<String, String?> {
 fun EditFoodDialog(
     food: Foodstuff,
     initialMealTimeId: String,
-    currentDate: ZonedDateTime,
+    currentDate: LocalDate,
     viewModel: DashboardViewModel,
     isClone: Boolean = false,
     onDismiss: () -> Unit,
@@ -133,7 +135,7 @@ fun EditFoodDialog(
     var selectedUnit by remember { mutableStateOf<FoodFormUnitOption?>(null) }
     var unitOptions by remember { mutableStateOf<List<FoodFormUnitOption>>(emptyList()) }
     var selectedTimeGuid by remember { mutableStateOf(initialMealTimeId) }
-    var targetDate by remember { mutableStateOf(currentDate.toLocalDate()) }
+    var targetDate by remember { mutableStateOf(currentDate) }
 
     var isLoadingOptions by remember { mutableStateOf(true) }
     var isSubmitting by remember { mutableStateOf(false) }
@@ -644,7 +646,7 @@ fun EditFoodDialog(
                     // Date Selection Chips
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "${strings.dateToday.substringBefore(" ")}: ${targetDate.format(formatter)}",
+                            text = dateLabel(targetDate, LocalCalendarDay.current.date, strings),
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
@@ -654,18 +656,18 @@ fun EditFoodDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             FilterChip(
-                                selected = targetDate == currentDate.toLocalDate(),
-                                onClick = { targetDate = currentDate.toLocalDate() },
+                                selected = targetDate == currentDate,
+                                onClick = { targetDate = currentDate },
                                 label = { Text(strings.dateThisDay, fontSize = 11.sp) }
                             )
                             FilterChip(
-                                selected = targetDate == LocalDate.now(),
-                                onClick = { targetDate = LocalDate.now() },
+                                selected = targetDate == LocalCalendarDay.current.date,
+                                onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date },
                                 label = { Text(strings.dateToday, fontSize = 11.sp) }
                             )
                             FilterChip(
-                                selected = targetDate == LocalDate.now().minusDays(1),
-                                onClick = { targetDate = LocalDate.now().minusDays(1) },
+                                selected = targetDate == LocalCalendarDay.current.date.minusDays(1),
+                                onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date.minusDays(1) },
                                 label = { Text(strings.dateYesterday, fontSize = 11.sp) }
                             )
                         }
@@ -682,7 +684,7 @@ fun EditFoodDialog(
                                     targetDate.dayOfMonth
                                 )
                                 dialog.setButton(DialogInterface.BUTTON_NEUTRAL, strings.dateToday) { _, _ ->
-                                    targetDate = LocalDate.now()
+                                    targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date
                                 }
                                 dialog.show()
                             },

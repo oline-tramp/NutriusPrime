@@ -66,9 +66,6 @@ class PhoneWearableListenerService : WearableListenerService() {
 
             val response = repo.addFoodstuff(addRequest)
             val isSuccess = response.code == 0 || response.code == 200 || response.code == null
-            if (isSuccess) {
-                com.example.kthealthsync.data.repository.DiaryUpdateEvents.notifyDiaryUpdated()
-            }
             val result = WearAddFoodResult(
                 success = isSuccess,
                 message = response.message ?: if (isSuccess) "Добавлено!" else "Ошибка ${response.code}"

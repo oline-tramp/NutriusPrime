@@ -57,16 +57,11 @@ class MainActivity : ComponentActivity() {
     private val healthConnectManager by lazy { HealthConnectManager(this) }
     private val searchViewModel: SearchViewModel by viewModels()
     private val dashboardViewModel: DashboardViewModel by viewModels()
-    private var isFirstLaunch = true
     private val pendingIntentAction = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
     override fun onResume() {
         super.onResume()
-        if (!isFirstLaunch) {
-            dashboardViewModel.refresh(silent = true)
-        } else {
-            isFirstLaunch = false
-        }
+        dashboardViewModel.onResume()
         lifecycleScope.launch(Dispatchers.IO) {
             val cookie = prefs.cookieFlow.first()
             if (cookie.isNotBlank()) {
@@ -138,8 +133,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val currentLanguage by prefs.resolvedLanguageFlow.collectAsState(initial = AppLanguage.RU)
             val appStrings = remember(currentLanguage) { getAppStrings(currentLanguage) }
+            val calendarDay by dashboardViewModel.calendarDay.collectAsState()
 
-            CompositionLocalProvider(LocalAppStrings provides appStrings) {
+            CompositionLocalProvider(LocalAppStrings provides appStrings,
+                com.example.kthealthsync.domain.time.LocalCalendarDay provides calendarDay) {
                 MaterialTheme(
                     colorScheme = darkColorScheme(
                         primary = Color(0xFF64FFDA),
@@ -150,6 +147,12 @@ class MainActivity : ComponentActivity() {
                     val context = androidx.compose.ui.platform.LocalContext.current
                     Surface(modifier = Modifier.fillMaxSize()) {
                         var currentScreen by remember { mutableStateOf("dashboard") }
+                        var scanInProgress by remember { mutableStateOf(false) }
+                        val addingFood = currentScreen == "search" || scanInProgress
+                        DisposableEffect(addingFood) {
+                            val release = if (addingFood) dashboardViewModel.holdDate() else null
+                            onDispose { release?.invoke() }
+                        }
                         var preselectedMealTimeGuid by remember { mutableStateOf<String?>(null) }
                         var initialSearchBarcode by remember { mutableStateOf<String?>(null) }
                         val selectedDate by dashboardViewModel.selectedDate.collectAsState()
@@ -168,28 +171,32 @@ class MainActivity : ComponentActivity() {
                         LaunchedEffect(pendingAction) {
                             when (pendingAction) {
                                 ACTION_VIEW_TODAY -> {
-                                    dashboardViewModel.selectDate(java.time.ZonedDateTime.now())
+                                    dashboardViewModel.selectToday()
                                     currentScreen = "dashboard"
                                     pendingIntentAction.value = null
                                 }
                                 ACTION_ADD_FOOD -> {
-                                    dashboardViewModel.selectDate(java.time.ZonedDateTime.now())
+                                    dashboardViewModel.selectToday()
                                     preselectedMealTimeGuid = null
                                     initialSearchBarcode = null
                                     currentScreen = "search"
                                     pendingIntentAction.value = null
                                 }
                                 ACTION_SCAN_BARCODE -> {
-                                    dashboardViewModel.selectDate(java.time.ZonedDateTime.now())
+                                    dashboardViewModel.selectToday()
                                     pendingIntentAction.value = null
+                                    scanInProgress = true
                                     com.example.kthealthsync.domain.util.BarcodeScannerHelper.scanBarcode(
                                         context = context,
                                         onSuccess = { barcode ->
                                             preselectedMealTimeGuid = null
                                             initialSearchBarcode = barcode
                                             currentScreen = "search"
+                                            scanInProgress = false
                                         },
+                                        onCanceled = { scanInProgress = false },
                                         onFailure = { e ->
+                                            scanInProgress = false
                                             Toast.makeText(context, "${appStrings.scanError}: ${e.message}", Toast.LENGTH_SHORT).show()
                                         }
                                     )
@@ -221,14 +228,18 @@ class MainActivity : ComponentActivity() {
                                     currentScreen = "search"
                                 },
                                 onScanBarcodeClick = { mealTimeGuid ->
+                                    scanInProgress = true
                                     com.example.kthealthsync.domain.util.BarcodeScannerHelper.scanBarcode(
                                         context = context,
                                         onSuccess = { barcode ->
                                             preselectedMealTimeGuid = mealTimeGuid
                                             initialSearchBarcode = barcode
                                             currentScreen = "search"
+                                            scanInProgress = false
                                         },
+                                        onCanceled = { scanInProgress = false },
                                         onFailure = { e ->
+                                            scanInProgress = false
                                             Toast.makeText(context, "${appStrings.scanError}: ${e.message}", Toast.LENGTH_SHORT).show()
                                         }
                                     )
@@ -241,7 +252,7 @@ class MainActivity : ComponentActivity() {
                                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
                             ) {
                                 val formattedDate = selectedDate.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
-                                val summary = (dashboardUiState as? DashboardUiState.Success)?.summary
+                                val summary = (dashboardUiState as? DashboardUiState.Success)?.takeIf { it.date == selectedDate }?.summary
                                 SearchScreen(
                                     viewModel = searchViewModel,
                                     date = formattedDate,

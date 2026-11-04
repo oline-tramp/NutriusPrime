@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -102,7 +103,9 @@ import com.example.kthealthsync.domain.util.DailyShareFormatter
 import com.example.kthealthsync.domain.util.MealTimeUtils
 import com.example.kthealthsync.domain.util.NutrientParser
 import java.time.LocalDate
-import java.time.ZonedDateTime
+import com.example.kthealthsync.domain.time.LocalCalendarDay
+import com.example.kthealthsync.domain.time.dateLabel
+import com.example.kthealthsync.NutriusApplication
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -139,16 +142,10 @@ fun DashboardScreen(
         }
     }
 
-    val now = ZonedDateTime.now()
-    val isToday = selectedDate.toLocalDate() == now.toLocalDate()
-    val isYesterday = selectedDate.toLocalDate() == now.minusDays(1).toLocalDate()
-
-    val dateDisplay = when {
-        isToday -> strings.dateToday
-        isYesterday -> strings.dateYesterday
-        else -> selectedDate.format(DateTimeFormatter.ofPattern("EEE, MMM dd", strings.language.toLocale()))
-    }
-    val canGoForward = !isToday
+    val today = LocalCalendarDay.current.date
+    val isToday = selectedDate == today
+    val dateDisplay = dateLabel(selectedDate, today, strings)
+    val canGoForward = selectedDate.isBefore(today)
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 40.dp.toPx() }
     var totalDragX by remember { mutableFloatStateOf(0f) }
@@ -165,14 +162,11 @@ fun DashboardScreen(
                         IconButton(onClick = { viewModel.prevDay() }) {
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous Day")
                         }
-                        TextButton(onClick = {
+                        TextButton(modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp), onClick = {
                             val dialog = DatePickerDialog(
                                 context,
                                 { _, year, month, dayOfMonth ->
-                                    val newDate = selectedDate
-                                        .withYear(year)
-                                        .withMonth(month + 1)
-                                        .withDayOfMonth(dayOfMonth)
+                                    val newDate = LocalDate.of(year, month + 1, dayOfMonth)
                                     viewModel.selectDate(newDate)
                                 },
                                 selectedDate.year,
@@ -181,11 +175,13 @@ fun DashboardScreen(
                             )
                             dialog.datePicker.maxDate = System.currentTimeMillis()
                             dialog.setButton(DialogInterface.BUTTON_NEUTRAL, strings.dateToday) { _, _ ->
-                                viewModel.selectDate(ZonedDateTime.now())
+                                viewModel.selectToday()
                             }
                             dialog.show()
                         }) {
-                            Text(dateDisplay, color = Color.White, fontSize = 20.sp)
+                            Text(dateDisplay.replaceFirst(", ", "\n"), color = Color.White,
+                                fontSize = 14.sp, lineHeight = 17.sp, maxLines = 2,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                         }
                         IconButton(
                             onClick = { viewModel.nextDay() },
@@ -225,18 +221,22 @@ fun DashboardScreen(
                             modifier = Modifier.rotate(iconRotation)
                         )
                     }
-                    IconButton(onClick = {
-                        val state = uiState
-                        if (state is DashboardUiState.Success) {
-                            showShareDialog = true
-                        } else {
-                            Toast.makeText(context, strings.noDiaryEntries, Toast.LENGTH_SHORT).show()
+                    var moreExpanded by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { moreExpanded = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = strings.moreActions)
                         }
-                    }) {
-                        Icon(Icons.Default.Share, contentDescription = null)
-                    }
-                    IconButton(onClick = onDebugClick) {
-                        Icon(Icons.Default.Info, contentDescription = "Debug")
+                        DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
+                            DropdownMenuItem(text = { Text(strings.shareDayTitle) }, onClick = {
+                                moreExpanded = false
+                                if (uiState is DashboardUiState.Success) showShareDialog = true
+                                else Toast.makeText(context, strings.noDiaryEntries, Toast.LENGTH_SHORT).show()
+                            }, leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Debug") }, onClick = {
+                                moreExpanded = false
+                                onDebugClick()
+                            }, leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) })
+                        }
                     }
                     IconButton(onClick = onSettingsClick) {
                         Icon(Icons.Default.Settings, contentDescription = strings.settingsTitle)
@@ -259,6 +259,14 @@ fun DashboardScreen(
         var singleCloneTargetFood by remember { mutableStateOf<Foodstuff?>(null) }
         var showEditDialog by remember { mutableStateOf(false) }
         var editTarget by remember { mutableStateOf<Pair<Foodstuff, String>?>(null) }
+
+        val dateSensitiveInteraction = showMoveDialog || showDeleteDialog || showCloneDialog ||
+            showEditDialog || selectedEntryIds.isNotEmpty()
+        DisposableEffect(dateSensitiveInteraction) {
+            val release = if (dateSensitiveInteraction) viewModel.holdDate() else null
+            onDispose { release?.invoke() }
+        }
+
 
         val allValidFoods = remember(uiState) {
             (uiState as? DashboardUiState.Success)?.diaryResponse?.data?.times
@@ -414,6 +422,11 @@ fun DashboardScreen(
                     .padding(top = 16.dp, bottom = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (!isToday) {
+                    TextButton(onClick = { viewModel.selectToday() }, modifier = Modifier.align(Alignment.End)) {
+                        Text(strings.dateToday)
+                    }
+                }
                 when (val state = uiState) {
                     is DashboardUiState.Loading -> {
                         DashboardSkeleton(rememberShimmerBrush())
@@ -648,6 +661,7 @@ fun DashboardScreen(
 
                         DailyDiarySpoiler(
                             diaryResponse = state.diaryResponse,
+                            holdDate = viewModel::holdDate,
                             selectedEntryIds = selectedEntryIds,
                             dateStr = selectedDate.format(DateTimeFormatter.ISO_LOCAL_DATE),
                             onToggleSelect = { id ->
@@ -1294,6 +1308,7 @@ enum class DropAction { MOVE, CLONE }
 @Composable
 fun DailyDiarySpoiler(
     diaryResponse: DiaryResponse?,
+    holdDate: () -> (() -> Unit) = { {} },
     selectedEntryIds: Set<String>,
     dateStr: String = "",
     onToggleSelect: (String) -> Unit,
@@ -1310,6 +1325,10 @@ fun DailyDiarySpoiler(
     var isDiaryExpanded by rememberSaveable(dateStr) { mutableStateOf(false) }
     var expandedMealIds by rememberSaveable(dateStr) { mutableStateOf<Set<String>>(emptySet()) }
     var draggedFoodState by remember { mutableStateOf<DraggedFoodState?>(null) }
+    DisposableEffect(draggedFoodState != null) {
+        val release = if (draggedFoodState != null) holdDate() else null
+        onDispose { release?.invoke() }
+    }
     val mealBounds = remember { mutableStateMapOf<String, Rect>() }
     var spoilerCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val haptic = LocalHapticFeedback.current
@@ -2197,7 +2216,7 @@ fun FoodEntryRow(
 @Composable
 fun MoveEntriesDialog(
     count: Int,
-    currentDate: ZonedDateTime,
+    currentDate: LocalDate,
     onDismiss: () -> Unit,
     onConfirm: (targetTimeId: String, targetDateStr: String?) -> Unit
 ) {
@@ -2206,7 +2225,7 @@ fun MoveEntriesDialog(
     var selectedMealTimeId by remember { mutableStateOf("1") }
     var mealExpanded by remember { mutableStateOf(false) }
     val mealOptions = remember(strings) { MealTimeUtils.getStandardMealOptions(strings) }
-    var targetDate by remember { mutableStateOf(currentDate.toLocalDate()) }
+    var targetDate by remember { mutableStateOf(currentDate) }
     val formatter = remember { DateTimeFormatter.ofPattern("dd.MM.yyyy") }
 
     AlertDialog(
@@ -2242,18 +2261,18 @@ fun MoveEntriesDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FilterChip(
-                        selected = targetDate == currentDate.toLocalDate(),
-                        onClick = { targetDate = currentDate.toLocalDate() },
+                        selected = targetDate == currentDate,
+                        onClick = { targetDate = currentDate },
                         label = { Text(strings.dateThisDay, fontSize = 11.sp) }
                     )
                     FilterChip(
-                        selected = targetDate == LocalDate.now(),
-                        onClick = { targetDate = LocalDate.now() },
+                        selected = targetDate == LocalCalendarDay.current.date,
+                        onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date },
                         label = { Text(strings.dateToday, fontSize = 11.sp) }
                     )
                     FilterChip(
-                        selected = targetDate == LocalDate.now().minusDays(1),
-                        onClick = { targetDate = LocalDate.now().minusDays(1) },
+                        selected = targetDate == LocalCalendarDay.current.date.minusDays(1),
+                        onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date.minusDays(1) },
                         label = { Text(strings.dateYesterday, fontSize = 11.sp) }
                     )
                 }
@@ -2270,7 +2289,7 @@ fun MoveEntriesDialog(
                             targetDate.dayOfMonth
                         )
                         dialog.setButton(DialogInterface.BUTTON_NEUTRAL, strings.dateToday) { _, _ ->
-                            targetDate = LocalDate.now()
+                            targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date
                         }
                         dialog.show()
                     },

@@ -2,6 +2,7 @@ package com.example.kthealthsync.ui.dashboard
 
 import android.app.Application
 import android.util.Log
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.kthealthsync.AddCustomFoodRequest
@@ -21,7 +22,10 @@ import com.example.kthealthsync.domain.util.NutrientParser
 import com.example.kthealthsync.sync.DailySummaryRecords
 import com.example.kthealthsync.sync.HealthConnectManager
 import com.example.kthealthsync.ui.LatestRequest
-import java.time.ZonedDateTime
+import java.time.LocalDate
+import com.example.kthealthsync.NutriusApplication
+import com.example.kthealthsync.domain.time.DiaryDay
+import com.example.kthealthsync.domain.time.DiaryDateState
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -36,6 +40,7 @@ import kotlinx.coroutines.launch
 sealed interface DashboardUiState {
     data object Loading : DashboardUiState
     data class Success(
+        val date: LocalDate,
         val summary: DailySummary,
         val diaryResponse: DiaryResponse? = null
     ) : DashboardUiState
@@ -45,15 +50,44 @@ sealed interface DashboardUiState {
 private val COUNT_PORTION_REGEX = "([\\d.]+)\\s*(?:x\\s*)?(?:porce|porc|portion)".toRegex(RegexOption.IGNORE_CASE)
 private val PCT_REGEX = "([\\d.]+)\\s*%".toRegex()
 
-class DashboardViewModel(application: Application) : AndroidViewModel(application) {
+class DashboardViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
 
     private val prefs = PreferencesManager(application)
     private val repository = KalorickeRepository(prefs = prefs)
     private val healthConnectManager = HealthConnectManager(application)
     private val dailyRequest = LatestRequest()
 
-    private val _selectedDate = MutableStateFlow(ZonedDateTime.now())
-    val selectedDate: StateFlow<ZonedDateTime> = _selectedDate.asStateFlow()
+    private val app = application as NutriusApplication
+    val calendarDay = app.calendar.day
+    private val dateState = DiaryDateState(app.calendar.refresh().date,
+        savedState.get<String>("diaryFixedDate")?.let { DiaryDay.Fixed(LocalDate.parse(it)) } ?: DiaryDay.Today)
+    private val _selectedDate = MutableStateFlow(dateState.displayedDate)
+    val selectedDate: StateFlow<LocalDate> = _selectedDate.asStateFlow()
+
+    /** Keep the date of an in-progress form stable across midnight and activity resumes. */
+    fun holdDate(): () -> Unit {
+        val token = dateState.hold()
+        return {
+            dateState.release(token)
+            reconcileDay()
+        }
+    }
+
+    fun reconcileDay(): Boolean {
+        val today = app.calendar.refresh().date
+        if (!dateState.reconcile(today)) return false
+        _selectedDate.value = dateState.displayedDate
+        loadDailyData()
+        return true
+    }
+
+    fun onResume() {
+        app.calendar.recheck()
+        if (!reconcileDay()) refresh(silent = true)
+        app.dailyProgress.refresh()
+    }
+
+    fun selectToday() = selectDate(app.calendar.refresh().date)
 
     private val _withMeals = MutableStateFlow(false)
     val withMeals: StateFlow<Boolean> = _withMeals.asStateFlow()
@@ -79,6 +113,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         loadDailyData()
         viewModelScope.launch {
+            calendarDay.collect { reconcileDay() }
+        }
+        viewModelScope.launch {
             com.example.kthealthsync.data.repository.DiaryUpdateEvents.events.collect {
                 refresh(silent = true)
             }
@@ -98,10 +135,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun selectDate(date: ZonedDateTime) {
-        val today = java.time.LocalDate.now(date.zone)
-        if (!date.toLocalDate().isAfter(today)) {
-            _selectedDate.value = date
+    fun selectDate(date: LocalDate) {
+        val today = app.calendar.refresh().date
+        if (!date.isAfter(today)) {
+            dateState.select(date, today)
+            savedState["diaryFixedDate"] = (dateState.selection as? DiaryDay.Fixed)?.date?.toString()
+            _selectedDate.value = dateState.displayedDate
             loadDailyData()
         }
     }
@@ -144,7 +183,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         mealTimeId: String?
     ) {
         val currentState = _uiState.value
-        if (currentState is DashboardUiState.Success && currentState.diaryResponse?.data?.times != null) {
+        if (currentState is DashboardUiState.Success && currentState.date == _selectedDate.value && currentState.diaryResponse?.data?.times != null) {
             val targetMealId = mealTimeId ?: "1"
             val tempId = "temp_${System.currentTimeMillis()}"
             val newFood = Foodstuff(
@@ -185,8 +224,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 salt = currentSummary.salt + salt
             )
 
-            _uiState.value = DashboardUiState.Success(updatedSummary, updatedDiary)
-            updateNotificationIfToday(updatedSummary)
+            _uiState.value = currentState.copy(summary = updatedSummary, diaryResponse = updatedDiary)
+            updateNotificationIfToday(updatedSummary, currentState.date)
             Log.d("NutriusAdd", "Optimistic add applied for $title ($kcal kcal to meal $targetMealId)")
             DebugLogger.addActionLog("Optimistic add: $title ($kcal kcal to meal $targetMealId)")
         }
@@ -196,7 +235,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         val targetIds = ids.toSet()
         // Optimistic UI update: instantly update local numbers and food list without full page reload
         val currentState = _uiState.value
-        if (currentState is DashboardUiState.Success && currentState.diaryResponse?.data?.times != null) {
+        if (currentState is DashboardUiState.Success && currentState.date == _selectedDate.value && currentState.diaryResponse?.data?.times != null) {
             val allTimes = currentState.diaryResponse.data.times
             val removedFoods = allTimes.flatMap { it.foodstuff ?: emptyList() }.filter { targetIds.contains(it.id) }
             val updatedTimes = allTimes.map { mealTime ->
@@ -207,8 +246,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 data = currentState.diaryResponse.data.copy(times = updatedTimes)
             )
             val updatedSummary = recalculateOptimisticSummary(currentState.summary, removedFoods)
-            _uiState.value = DashboardUiState.Success(updatedSummary, updatedDiary)
-            updateNotificationIfToday(updatedSummary)
+            _uiState.value = currentState.copy(summary = updatedSummary, diaryResponse = updatedDiary)
+            updateNotificationIfToday(updatedSummary, currentState.date)
         }
 
         val dateStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
@@ -240,7 +279,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         val isDifferentDay = !targetDate.isNullOrBlank() &&
                 targetDate != _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
 
-        if (currentState is DashboardUiState.Success && currentState.diaryResponse?.data?.times != null) {
+        if (currentState is DashboardUiState.Success && currentState.date == _selectedDate.value && currentState.diaryResponse?.data?.times != null) {
             val allTimes = currentState.diaryResponse.data.times
             val movedFoods = allTimes.flatMap { it.foodstuff ?: emptyList() }.filter { targetIds.contains(it.id) }
             Log.d("NutriusDrag", "Found ${movedFoods.size} moved foods for optimistic update")
@@ -269,8 +308,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             } else {
                 currentState.summary
             }
-            _uiState.value = DashboardUiState.Success(updatedSummary, updatedDiary)
-            updateNotificationIfToday(updatedSummary)
+            _uiState.value = currentState.copy(summary = updatedSummary, diaryResponse = updatedDiary)
+            updateNotificationIfToday(updatedSummary, currentState.date)
             Log.d("NutriusDrag", "Optimistic UI state applied successfully")
         } else {
             Log.w("NutriusDrag", "Cannot apply optimistic update: currentState is not Success or times is null")
@@ -336,7 +375,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             repository.invalidateDiaryCache(targetDateStr)
         }
         val currentState = _uiState.value
-        if (currentState is DashboardUiState.Success && currentState.diaryResponse?.data?.times != null) {
+        if (currentState is DashboardUiState.Success && currentState.date == _selectedDate.value && currentState.diaryResponse?.data?.times != null) {
             val allTimes = currentState.diaryResponse.data.times
             val oldFood = allTimes.flatMap { it.foodstuff ?: emptyList() }.firstOrNull { it.id == oldEntryId }
             if (oldFood == null) return
@@ -404,8 +443,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             val updatedDiary = currentState.diaryResponse.copy(
                 data = currentState.diaryResponse.data.copy(times = updatedTimes)
             )
-            _uiState.value = DashboardUiState.Success(diffSummary, updatedDiary)
-            updateNotificationIfToday(diffSummary)
+            _uiState.value = currentState.copy(summary = diffSummary, diaryResponse = updatedDiary)
+            updateNotificationIfToday(diffSummary, currentState.date)
         }
     }
 
@@ -575,7 +614,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         val isSameDay = targetDate.isNullOrBlank() ||
                 targetDate == _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
 
-        if (isSameDay && currentState is DashboardUiState.Success && currentState.diaryResponse?.data?.times != null) {
+        if (isSameDay && currentState is DashboardUiState.Success && currentState.date == _selectedDate.value && currentState.diaryResponse?.data?.times != null) {
             val allTimes = currentState.diaryResponse.data.times
             val clonedFoods = foods.map { food ->
                 food.copy(id = "temp_clone_${System.currentTimeMillis()}_${food.id ?: food.guid ?: ""}")
@@ -591,8 +630,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             val updatedDiary = currentState.diaryResponse.copy(
                 data = currentState.diaryResponse.data.copy(times = updatedTimes)
             )
-            _uiState.value = DashboardUiState.Success(currentState.summary, updatedDiary)
-            updateNotificationIfToday(currentState.summary)
+            _uiState.value = currentState.copy(diaryResponse = updatedDiary)
+            updateNotificationIfToday(currentState.summary, currentState.date)
         }
 
         viewModelScope.launch {
@@ -745,41 +784,22 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    private fun updateNotificationIfToday(summary: DailySummary) {
-        val isToday = _selectedDate.value.toLocalDate() == ZonedDateTime.now().toLocalDate()
-        if (isToday) {
-            viewModelScope.launch {
-                try {
-                    val notifEnabled = prefs.dailyNotificationEnabledFlow.first()
-                    if (notifEnabled) {
-                        val goals = prefs.nutrientGoalsFlow.first()
-                        val lang = prefs.resolvedLanguageFlow.first()
-                        com.example.kthealthsync.domain.util.DailyNotificationHelper.updateNotification(
-                            getApplication(),
-                            summary,
-                            goals,
-                            lang
-                        )
-                    }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    Log.e("NutriusNotif", "Failed to update notification: ${e.message}")
-                }
-            }
-        }
+    private fun updateNotificationIfToday(summary: DailySummary, date: LocalDate) {
+        app.dailyProgress.publish(date, summary)
     }
 
     private fun loadDailyData(silent: Boolean = false) {
         syncGoals()
         val date = _selectedDate.value
+        val syncDate = date.atStartOfDay(calendarDay.value.zone)
         val withMeals = _withMeals.value
         val dateStr = date.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
         val version = DailySummaryRecords.nextVersion()
 
         val cached = repository.getCachedDailySummary(dateStr)
         if (cached != null) {
-            _uiState.value = DashboardUiState.Success(cached.first, cached.second)
-            updateNotificationIfToday(cached.first)
+            _uiState.value = DashboardUiState.Success(date, cached.first, cached.second)
+            updateNotificationIfToday(cached.first, date)
         } else if (!silent) {
             _uiState.value = DashboardUiState.Loading
         }
@@ -791,11 +811,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 repository.getEnrichedDailySummary(dateStr, withMeals)
             },
             onSuccess = { (summary, diaryResponse) ->
-                _uiState.value = DashboardUiState.Success(summary, diaryResponse)
-                updateNotificationIfToday(summary)
-                if (date.toLocalDate().isBefore(ZonedDateTime.now().toLocalDate())) {
+                _uiState.value = DashboardUiState.Success(date, summary, diaryResponse)
+                updateNotificationIfToday(summary, date)
+                if (date.isBefore(app.calendar.refresh().date)) {
                     try {
-                        healthConnectManager.syncDailySummary(summary, date, version)
+                        healthConnectManager.syncDailySummary(summary, syncDate, version)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

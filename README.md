@@ -28,6 +28,14 @@ Outputs:
 
 Lint errors fail the build. Warnings are reported without blocking it. Fragment is constrained to 1.6.2 because the barcode scanner otherwise pulls in 1.0.0, which is incompatible with the Activity Result APIs used by the app. This version fits the current SDK 34 dependency stack.
 
+## Diary dates and midnight
+
+The diary distinguishes following **Today** from browsing a fixed calendar date. Returning to the current date enables following Today again. On resume or midnight, Today advances; an explicitly selected historical date stays selected. Search, barcode scanning, editing, multi-selection and dragging temporarily hold the displayed date until the interaction ends. Date labels always include the calendar date and use the selected app language.
+
+The progress notification owns today's data independently of the open diary. A new day shows an updating/unavailable state until its data arrives, never yesterday's totals or fabricated zeroes. Successful diary mutations refresh it, including changes made while browsing history or from the watch. Background rollover uses an inexact local-midnight alarm and a WorkManager job; Android may delay it during sleep. Time/zone changes, reboot and app replacement restore the schedule. Disabling the notification cancels its alarm.
+
+For device verification, leave Today in the background across midnight, repeat with a historical date, then repeat with an open food form. Check that Today advances, history stays fixed, and the form retains its original destination. Also check notification actions, an offline rollover, a timezone change, and disabling/re-enabling notifications. `CalendarDayTest` covers date selection, held operations, midnight updates, timezone rescheduling, DST and localized relative labels without changing device time.
+
 ## Domain logic
 
 The objects in `app/src/main/java/com/example/kthealthsync/domain/util/` have separate responsibilities:

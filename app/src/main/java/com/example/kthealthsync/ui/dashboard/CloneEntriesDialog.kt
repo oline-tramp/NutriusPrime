@@ -20,14 +20,16 @@ import androidx.compose.ui.unit.sp
 import com.example.kthealthsync.domain.model.LocalAppStrings
 import com.example.kthealthsync.domain.util.MealTimeUtils
 import java.time.LocalDate
-import java.time.ZonedDateTime
+import com.example.kthealthsync.domain.time.LocalCalendarDay
+import com.example.kthealthsync.domain.time.dateLabel
+import com.example.kthealthsync.NutriusApplication
 import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CloneEntriesDialog(
     count: Int,
-    currentDate: ZonedDateTime,
+    currentDate: LocalDate,
     onDismiss: () -> Unit,
     onConfirm: (targetTimeId: String, targetDateStr: String?) -> Unit
 ) {
@@ -36,7 +38,7 @@ fun CloneEntriesDialog(
     var selectedMealTimeId by remember { mutableStateOf("1") }
     var mealExpanded by remember { mutableStateOf(false) }
     val mealOptions = remember(strings) { MealTimeUtils.getStandardMealOptions(strings) }
-    var targetDate by remember { mutableStateOf(currentDate.toLocalDate()) }
+    var targetDate by remember { mutableStateOf(currentDate) }
     val formatter = remember { DateTimeFormatter.ofPattern("dd.MM.yyyy") }
 
     AlertDialog(
@@ -61,7 +63,7 @@ fun CloneEntriesDialog(
 
                 // Date selection chips
                 Text(
-                    text = "${strings.dateToday.substringBefore(" ")}: ${targetDate.format(formatter)}",
+                    text = dateLabel(targetDate, LocalCalendarDay.current.date, strings),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium
@@ -72,18 +74,18 @@ fun CloneEntriesDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FilterChip(
-                        selected = targetDate == currentDate.toLocalDate(),
-                        onClick = { targetDate = currentDate.toLocalDate() },
+                        selected = targetDate == currentDate,
+                        onClick = { targetDate = currentDate },
                         label = { Text(strings.dateThisDay, fontSize = 11.sp) }
                     )
                     FilterChip(
-                        selected = targetDate == LocalDate.now(),
-                        onClick = { targetDate = LocalDate.now() },
+                        selected = targetDate == LocalCalendarDay.current.date,
+                        onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date },
                         label = { Text(strings.dateToday, fontSize = 11.sp) }
                     )
                     FilterChip(
-                        selected = targetDate == LocalDate.now().plusDays(1),
-                        onClick = { targetDate = LocalDate.now().plusDays(1) },
+                        selected = targetDate == LocalCalendarDay.current.date.plusDays(1),
+                        onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date.plusDays(1) },
                         label = { Text(strings.dateTomorrow, fontSize = 11.sp) }
                     )
                 }
@@ -100,7 +102,7 @@ fun CloneEntriesDialog(
                             targetDate.dayOfMonth
                         )
                         dialog.setButton(DialogInterface.BUTTON_NEUTRAL, strings.dateToday) { _, _ ->
-                            targetDate = LocalDate.now()
+                            targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date
                         }
                         dialog.show()
                     },

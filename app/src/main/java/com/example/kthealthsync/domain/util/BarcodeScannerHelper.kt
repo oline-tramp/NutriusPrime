@@ -30,6 +30,8 @@ object BarcodeScannerHelper {
                 val code = barcode.rawValue ?: barcode.displayValue
                 if (!code.isNullOrBlank()) {
                     onSuccess(code)
+                } else {
+                    onCanceled?.invoke()
                 }
             }
             .addOnCanceledListener {

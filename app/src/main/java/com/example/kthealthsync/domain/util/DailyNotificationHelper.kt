@@ -24,6 +24,35 @@ object DailyNotificationHelper {
     private const val OLD_CHANNEL_ID = "daily_progress_channel"
     const val NOTIFICATION_ID = 1001
 
+    fun showPending(context: Context, language: AppLanguage, failed: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        createNotificationChannel(context)
+        val strings = com.example.kthealthsync.domain.model.getAppStrings(language)
+        val message = when (language) {
+            AppLanguage.RU -> if (failed) "Данные за сегодня недоступны" else "Обновляем прогресс за сегодня…"
+            AppLanguage.CS -> if (failed) "Dnešní údaje nejsou dostupné" else "Aktualizace dnešního přehledu…"
+            else -> if (failed) "Today's data is unavailable" else "Updating today's progress…"
+        }
+        fun actionIntent(action: String, code: Int) = PendingIntent.getActivity(
+            context, code, Intent(context, MainActivity::class.java).apply {
+                this.action = action
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(strings.dateToday)
+            .setContentText(message)
+            .setContentIntent(actionIntent(MainActivity.ACTION_VIEW_TODAY, 0))
+            .addAction(0, strings.add, actionIntent(MainActivity.ACTION_ADD_FOOD, 1))
+            .addAction(0, strings.scanBarcode, actionIntent(MainActivity.ACTION_SCAN_BARCODE, 2))
+            .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
+    }
+
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
