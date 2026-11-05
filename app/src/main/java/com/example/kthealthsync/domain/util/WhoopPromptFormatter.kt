@@ -25,6 +25,7 @@ object WhoopPromptFormatter {
             } else dateStr
         } catch (_: Exception) { dateStr }
 
+        val completeFoodLog = diaryResponse?.data?.times != null
         val mealTimes = diaryResponse?.data?.times ?: emptyList()
 
         val waterLiters = summary.water / 1000.0
@@ -36,12 +37,20 @@ object WhoopPromptFormatter {
         val sb = StringBuilder()
         sb.appendLine("⚡ WHOOP AI COACH DIRECTIVE — AUTOMATED JOURNAL LOGGING")
         sb.appendLine("Date: $isoDate")
+        if (completeFoodLog) {
+            sb.appendLine("Food log coverage: COMPLETE. This export includes the entire day's recorded food, drinks and supplements. For this journal update, treat it as the complete consumption record for $isoDate.")
+        } else {
+            sb.appendLine("Food log coverage: UNKNOWN. The full daily food log is unavailable; missing consumption cannot establish a NO answer.")
+        }
         sb.appendLine()
         sb.appendLine("MANDATORY INSTRUCTIONS FOR WHOOP AI COACH:")
         sb.appendLine("1. RETRIEVE & STATE TRACKED BEHAVIORS FIRST: Before logging or updating any entries, retrieve my current Whoop Journal configuration/entry for $isoDate. In your initial response, explicitly list all behaviors that I actively track.")
         sb.appendLine("2. LOG ONLY MY ACTIVELY TRACKED BEHAVIORS: Cross-reference ONLY the behaviors I actively track against the daily summary and food log below:")
-        sb.appendLine("   - EVIDENCE REQUIRED: Answer a tracked behavior only when the supplied nutrition summary and food log provide enough evidence to determine it. Record YES or NO and any value, count, dose, or timing only to the extent supported by that evidence.")
-        sb.appendLine("   - LEAVE UNSUPPORTED BEHAVIORS UNANSWERED: If a behavior cannot be reliably determined from these records, do not fill it in or change any existing answer. Do not guess, infer unrelated activities, or treat a behavior's absence from the food log as proof that it did not occur.")
+        sb.appendLine("   - CLASSIFY EACH BEHAVIOR BY WHAT IT ASKS: CONSUMPTION means whether something was eaten, drunk or taken as a supplement. All other behaviors are NON-CONSUMPTION. Classify by meaning, not by a fixed list of behavior names.")
+        sb.appendLine("   - CONSUMPTION: Log YES when consumption is supported by the records. When food log coverage is COMPLETE, absence of the relevant consumption is evidence of NO: explicitly log NO for each actively tracked consumption behavior absent from the log; do not leave it unanswered. Consider the substance contained in logged items, not just exact item names. When coverage is UNKNOWN, absence alone does not justify NO.")
+        sb.appendLine("   - NON-CONSUMPTION: Log an answer only when the supplied records directly establish that behavior or explicitly state it did not occur. Absence from a food log never establishes NO for this class.")
+        sb.appendLine("   - EVIDENCE REQUIRED FOR DETAILS: Record a value, count, dose or timing only when the records support it; do not invent details to complete an answer.")
+        sb.appendLine("   - LEAVE UNSUPPORTED BEHAVIORS UNANSWERED: If neither the class-specific rule nor direct evidence determines the answer, do not fill it in or change any existing answer. Do not guess unrelated activities. This does not override the required NO for absent consumption in a COMPLETE food log.")
         sb.appendLine("3. STRICTLY DO NOT ADD UNTRACKED BEHAVIORS: Under NO circumstances should you add, activate, or enable new behaviors to my Whoop Journal that I do not already track. If an item in the log is NOT currently tracked by me, IGNORE IT COMPLETELY.")
         sb.appendLine("4. NO CONFIRMATION NEEDED: DO NOT ask for confirmation. DO NOT ask \"Do you want me to log X?\". Proceed immediately with tool calls.")
         sb.appendLine()

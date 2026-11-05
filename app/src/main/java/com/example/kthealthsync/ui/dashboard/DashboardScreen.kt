@@ -355,7 +355,7 @@ fun DashboardScreen(
                     onOptionSelected = { format, copyOnly ->
                         val shareText = DailyShareFormatter.formatDailyShareText(
                             type = format,
-                            dateStr = dateDisplay,
+                            dateStr = state.date.format(DateTimeFormatter.ISO_LOCAL_DATE),
                             summary = state.summary,
                             goals = nutrientGoals,
                             diaryResponse = state.diaryResponse

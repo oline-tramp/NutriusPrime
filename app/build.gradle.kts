@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.kthealthsync"
         minSdk = 26
         targetSdk = 34
-        versionCode = 80
-        versionName = "2.46"
+        versionCode = 81
+        versionName = "2.47"
     }
 
     signingConfigs {

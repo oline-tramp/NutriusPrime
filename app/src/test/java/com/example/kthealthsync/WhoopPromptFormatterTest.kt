@@ -8,6 +8,32 @@ import org.junit.Test
 class WhoopPromptFormatterTest {
 
     @Test
+    fun unavailableFoodLogDoesNotDeclareConsumptionComplete() {
+        for (diary in listOf(null, DiaryResponse(null), DiaryResponse(DiaryData(times = null)))) {
+            val prompt = promptFor(diary)
+            org.junit.Assert.assertTrue(prompt.contains("Food log coverage: UNKNOWN"))
+            org.junit.Assert.assertFalse(prompt.contains("Food log coverage: COMPLETE"))
+            org.junit.Assert.assertTrue(prompt.contains("When coverage is UNKNOWN, absence alone does not justify NO"))
+        }
+    }
+
+    @Test
+    fun availableEmptyDailyLogStillAllowsNegativeConsumptionAnswers() {
+        val prompt = promptFor(DiaryResponse(DiaryData(times = emptyList())))
+        org.junit.Assert.assertTrue(prompt.contains("Food log coverage: COMPLETE"))
+        org.junit.Assert.assertTrue(prompt.contains("explicitly log NO for each actively tracked consumption behavior absent from the log"))
+        org.junit.Assert.assertTrue(prompt.contains("Absence from a food log never establishes NO for this class"))
+    }
+
+    private fun promptFor(diary: DiaryResponse?) =
+        com.example.kthealthsync.domain.util.WhoopPromptFormatter.formatWhoopBehaviorsPrompt(
+            "2026-11-05",
+            DailySummary(kcal = 0.0, protein = 0.0, fat = 0.0, carb = 0.0, sugar = 0.0,
+                salt = 0.0, water = 0.0, fiber = 0.0, date = "05.11.2026"),
+            diary
+        )
+
+    @Test
     fun testFormatWhoopBehaviorsPrompt() {
         val summary = DailySummary(
             kcal = 2503.0,
@@ -147,6 +173,9 @@ class WhoopPromptFormatterTest {
         org.junit.Assert.assertTrue(prompt.contains("LOG ONLY MY ACTIVELY TRACKED BEHAVIORS"))
         org.junit.Assert.assertTrue(prompt.contains("STRICTLY DO NOT ADD UNTRACKED BEHAVIORS"))
         org.junit.Assert.assertTrue(prompt.contains("EVIDENCE REQUIRED"))
+        org.junit.Assert.assertTrue(prompt.contains("Food log coverage: COMPLETE"))
+        org.junit.Assert.assertTrue(prompt.contains("explicitly log NO for each actively tracked consumption behavior absent from the log"))
+        org.junit.Assert.assertTrue(prompt.contains("Absence from a food log never establishes NO for this class"))
         org.junit.Assert.assertTrue(prompt.contains("LEAVE UNSUPPORTED BEHAVIORS UNANSWERED"))
         org.junit.Assert.assertTrue(prompt.contains("do not fill it in or change any existing answer"))
         org.junit.Assert.assertFalse(prompt.contains("Log them as NO (did not consume / did not occur)"))
