@@ -12,12 +12,16 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.kthealthsync.domain.model.AppLanguage
 import com.example.kthealthsync.domain.model.NutrientGoals
+import com.example.kthealthsync.security.CredentialCipher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
-class PreferencesManager(private val context: Context) : com.example.kthealthsync.data.repository.RepositoryPreferences {
+class PreferencesManager(
+    private val context: Context,
+    private val cipher: CredentialCipher = CredentialCipher()
+) : com.example.kthealthsync.data.repository.RepositoryPreferences {
     companion object {
         val COOKIE_KEY = stringPreferencesKey("kt_cookie")
         val EMAIL_KEY = stringPreferencesKey("kt_email")
@@ -43,7 +47,7 @@ class PreferencesManager(private val context: Context) : com.example.kthealthsyn
         val GOAL_VEG_FRUIT_KEY = doublePreferencesKey("goal_veg_fruit")
         val GOAL_WATER_KEY = doublePreferencesKey("goal_water")
 
-        private const val CATEGORY_CACHE_VERSION = 4
+        private const val CATEGORY_CACHE_VERSION = 5
         private const val PREF_CATEGORY_CACHE_VERSION = "__cat_cache_ver__"
     }
 
@@ -59,9 +63,15 @@ class PreferencesManager(private val context: Context) : com.example.kthealthsyn
         sharedPrefs
     }
 
-    override val cookieFlow: Flow<String> = context.dataStore.data.map { it[COOKIE_KEY] ?: "" }
-    override val emailFlow: Flow<String> = context.dataStore.data.map { it[EMAIL_KEY] ?: "" }
-    override val passwordHashFlow: Flow<String> = context.dataStore.data.map { it[PASSWORD_HASH_KEY] ?: "" }
+    private fun encryptSafe(value: String): String =
+        if (value.isEmpty()) "" else runCatching { cipher.encrypt(value) }.getOrDefault(value)
+
+    private fun decryptSafe(stored: String?): String =
+        if (stored.isNullOrEmpty()) "" else cipher.decrypt(stored)
+
+    override val cookieFlow: Flow<String> = context.dataStore.data.map { decryptSafe(it[COOKIE_KEY]) }
+    override val emailFlow: Flow<String> = context.dataStore.data.map { decryptSafe(it[EMAIL_KEY]) }
+    override val passwordHashFlow: Flow<String> = context.dataStore.data.map { decryptSafe(it[PASSWORD_HASH_KEY]) }
     val syncHourFlow: Flow<Int> = context.dataStore.data.map { it[SYNC_HOUR_KEY] ?: 6 }
     val syncMinuteFlow: Flow<Int> = context.dataStore.data.map { it[SYNC_MINUTE_KEY] ?: 0 }
     val autoSyncEnabledFlow: Flow<Boolean> = context.dataStore.data.map { it[AUTO_SYNC_ENABLED_KEY] ?: false }
@@ -76,7 +86,7 @@ class PreferencesManager(private val context: Context) : com.example.kthealthsyn
     val resolvedLanguageFlow: Flow<AppLanguage> = context.dataStore.data.map { prefs ->
         val userChoice = AppLanguage.fromCode(prefs[APP_LANGUAGE_KEY])
         if (userChoice == AppLanguage.AUTO) {
-            AppLanguage.resolveAppLanguage(prefs[COOKIE_KEY])
+            AppLanguage.resolveAppLanguage(decryptSafe(prefs[COOKIE_KEY]))
         } else {
             userChoice
         }
@@ -98,13 +108,32 @@ class PreferencesManager(private val context: Context) : com.example.kthealthsyn
     }
 
     override suspend fun saveCookie(cookie: String) {
-        context.dataStore.edit { it[COOKIE_KEY] = cookie }
+        context.dataStore.edit { it[COOKIE_KEY] = encryptSafe(cookie) }
     }
-    
+
     suspend fun saveCredentials(email: String, passwordHash: String) {
         context.dataStore.edit {
-            it[EMAIL_KEY] = email
-            it[PASSWORD_HASH_KEY] = passwordHash
+            it[EMAIL_KEY] = encryptSafe(email)
+            it[PASSWORD_HASH_KEY] = encryptSafe(passwordHash)
+        }
+    }
+
+    suspend fun migratePlaintextCredentialsIfNeeded() {
+        context.dataStore.edit { prefs ->
+            listOf(COOKIE_KEY, EMAIL_KEY, PASSWORD_HASH_KEY).forEach { key ->
+                val raw = prefs[key]
+                if (!raw.isNullOrEmpty() && !cipher.isEncrypted(raw)) {
+                    prefs[key] = encryptSafe(raw)
+                }
+            }
+        }
+    }
+
+    suspend fun clearAuth() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(COOKIE_KEY)
+            prefs.remove(EMAIL_KEY)
+            prefs.remove(PASSWORD_HASH_KEY)
         }
     }
 

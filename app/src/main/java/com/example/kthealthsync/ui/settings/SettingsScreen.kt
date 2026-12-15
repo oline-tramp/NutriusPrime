@@ -8,6 +8,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Download
@@ -39,7 +41,9 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel(),
     onBack: () -> Unit,
     onRequestPermissions: () -> Unit,
-    onLoginClick: () -> Unit
+    onLoginClick: () -> Unit,
+    onDebugClick: () -> Unit = {},
+    onLoggedOut: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val scrollState = rememberScrollState()
@@ -67,6 +71,7 @@ fun SettingsScreen(
 
     var showGoalsDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
 
     val timePickerDialog = remember(syncHour, syncMinute) {
         TimePickerDialog(
@@ -125,6 +130,24 @@ fun SettingsScreen(
                 subtitle = if (cookie.isEmpty()) "Not logged in. Tap to log in." else "Logged in. Tap to re-login if sync fails.",
                 onClick = onLoginClick
             )
+            if (cookie.isNotEmpty()) {
+                val logoutTitle = when (strings.language) {
+                    AppLanguage.CS -> "Odhlásit se"
+                    AppLanguage.EN -> "Log Out"
+                    else -> "Выйти из аккаунта"
+                }
+                val logoutSub = when (strings.language) {
+                    AppLanguage.CS -> "Smazat uložené přihlašovací údaje z telefonu a hodinek"
+                    AppLanguage.EN -> "Clear saved session and credentials from phone and watch"
+                    else -> "Удалить сохранённую сессию и учётные данные с телефона и часов"
+                }
+                SettingItem(
+                    icon = Icons.AutoMirrored.Filled.ExitToApp,
+                    title = logoutTitle,
+                    subtitle = logoutSub,
+                    onClick = { showLogoutDialog = true }
+                )
+            }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = Color(0xFF2A2A2A))
 
@@ -345,6 +368,22 @@ fun SettingsScreen(
                 subtitle = "Review or grant permissions required to write data to Health Connect.",
                 onClick = onRequestPermissions
             )
+            val diagnosticsTitle = when (strings.language) {
+                AppLanguage.CS -> "Diagnostika a logy"
+                AppLanguage.EN -> "Diagnostics & Logs"
+                else -> "Диагностика и логи"
+            }
+            val diagnosticsSub = when (strings.language) {
+                AppLanguage.CS -> "Zobrazit logy aplikace a sítě pro řešení problémů"
+                AppLanguage.EN -> "Inspect app and network logs for troubleshooting"
+                else -> "Просмотр логов приложения и сети для отладки"
+            }
+            SettingItem(
+                icon = Icons.Default.BugReport,
+                title = diagnosticsTitle,
+                subtitle = diagnosticsSub,
+                onClick = onDebugClick
+            )
             val versionLabel = when (strings.language) {
                 AppLanguage.CS -> "Verze"
                 AppLanguage.EN -> "Version"
@@ -413,6 +452,44 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showLanguageDialog = false }) {
                     Text(strings.close, color = Color(0xFF64FFDA))
+                }
+            }
+        )
+    }
+
+    if (showLogoutDialog) {
+        val logoutConfirmTitle = when (strings.language) {
+            AppLanguage.CS -> "Odhlásit se?"
+            AppLanguage.EN -> "Log out?"
+            else -> "Выйти из аккаунта?"
+        }
+        val logoutConfirmBody = when (strings.language) {
+            AppLanguage.CS -> "Uložené přihlašovací údaje budou odstraněny z telefonu i hodinek a automatická synchronizace bude pozastavena."
+            AppLanguage.EN -> "Saved credentials will be cleared from your phone and watch, and background sync will be stopped."
+            else -> "Сохранённые учётные данные будут удалены с телефона и часов, а фоновая синхронизация будет остановлена."
+        }
+        val logoutConfirmAction = when (strings.language) {
+            AppLanguage.CS -> "Odhlásit"
+            AppLanguage.EN -> "Log out"
+            else -> "Выйти"
+        }
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            title = { Text(logoutConfirmTitle) },
+            text = { Text(logoutConfirmBody) },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.logout {
+                        showLogoutDialog = false
+                        onLoggedOut()
+                    }
+                }) {
+                    Text(logoutConfirmAction, color = Color(0xFFFF6B6B))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) {
+                    Text(strings.cancel)
                 }
             }
         )

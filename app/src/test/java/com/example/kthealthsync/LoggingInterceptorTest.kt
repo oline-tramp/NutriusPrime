@@ -49,4 +49,25 @@ class LoggingInterceptorTest {
         assertFalse(DebugLogger.logs.value.toString().contains("secret-cookie"))
         assertEquals(-1, DebugLogger.logs.value.single().responseCode)
     }
+
+    @Test fun releaseModeOmitsResponseBodyWhileRedactingHeaders() {
+        val body = "{\"email\":\"private@example.test\"}"
+        val client = OkHttpClient.Builder()
+            .addInterceptor(LoggingInterceptor(captureResponseBody = false))
+            .addInterceptor { chain ->
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK")
+                    .addHeader("Set-Cookie", "secret-session")
+                    .body(body.toResponseBody()).build()
+            }.build()
+        val request = Request.Builder().url("https://example.test/profile")
+            .header("Cookie", "req-secret").build()
+
+        client.newCall(request).execute().use { assertEquals(body, it.body!!.string()) }
+        val entry = DebugLogger.logs.value.single()
+        assertEquals("[OMITTED IN RELEASE]", entry.responseBody)
+        assertFalse(entry.toString().contains("private@example.test"))
+        assertFalse(entry.toString().contains("req-secret"))
+        assertFalse(entry.toString().contains("secret-session"))
+    }
 }

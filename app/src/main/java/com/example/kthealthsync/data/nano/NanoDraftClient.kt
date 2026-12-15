@@ -163,16 +163,20 @@ open class NanoDraftClient {
             - Return ONLY the JSON object, without markdown or backticks.
         """.trimIndent()
 
+        private const val CATEGORY_RULES = """
+            Rules:
+            - VEGETABLE: vegetables, salads, fresh greens, herbs, mushrooms, beans/legumes (fresh, cooked, frozen). Potatoes and starchy tubers must be classified as OTHER.
+            - FRUIT: fresh, frozen, dried fruits and berries. Jams, sweet fruit yogurts, candies, baked goods must be classified as OTHER.
+            - SUPPLEMENT: vitamins, mineral supplements, electrolyte or dietary supplement powders, capsules, tablets, pills, drops (NOT bottled drinking water), omega-3, fish oil, creatine, melatonin. Protein powder and protein bars must be classified as OTHER.
+            - BEVERAGE: drinkable liquids consumed as fluids — water, mineral or sparkling water, tea, brewed coffee, dairy and plant-based milk, kefir, buttermilk, ayran, drinkable yogurt, fruit or vegetable juices, smoothies, soft drinks, kombucha, non-alcoholic beer, ready-to-drink liquid shakes and sports drinks. Cooking oils, syrups, sauces, dressings, vinegar, heavy cream, condensed milk, alcoholic wine/beer/spirits, dry drink powders/mixes, and soups must be classified as OTHER (or SUPPLEMENT for dry electrolyte/vitamin powders).
+            - OTHER: all other foods (meat, poultry, fish, solid or spoonable dairy like cheese, butter, quark, cottage cheese, spoonable yogurt, cream, bread, pastries, pasta, potatoes, sweets, snacks, protein powders, soups, composite meals).
+        """
+
         val CLASSIFY_PROMPT = """
             Classify the food item into exactly one category:
             VEGETABLE, FRUIT, SUPPLEMENT, BEVERAGE, OTHER.
 
-            Rules:
-            - VEGETABLE: vegetables, salads, fresh greens, herbs, mushrooms, beans/legumes (fresh, cooked, frozen). Potatoes and starchy tubers must be classified as OTHER.
-            - FRUIT: fresh, frozen, dried fruits and berries. Jams, sweet fruit yogurts, candies, baked goods must be classified as OTHER.
-            - SUPPLEMENT: vitamins, mineral supplements (pills, capsules, tablets, drops, powders - NOT bottled drinking water), omega-3, fish oil, creatine, melatonin, dietary supplements. Protein powder and protein bars must be classified as OTHER.
-            - BEVERAGE: water, mineral water (including Magnesia, Mattoni, etc.), tea, coffee, juice, soda, kombucha, kefir, liquid drinks. Cooking oils, syrups, sauces, soups must be classified as OTHER.
-            - OTHER: all other foods (meat, poultry, fish, dairy, bread, pastries, pasta, potatoes, sweets, snacks, protein powders, soups, composite meals).
+            ${CATEGORY_RULES.trimIndent()}
 
             Return ONLY the single uppercase category name (VEGETABLE, FRUIT, SUPPLEMENT, BEVERAGE, or OTHER).
         """.trimIndent()
@@ -198,6 +202,7 @@ open class NanoDraftClient {
             - Use total amount where explicitly stated. Use piece only for explicitly counted food items.
             - Prefer weight or volume over piece count when both are given.
             - Apply the speaker's corrections. Remove cancelled foods. Exclude future plans and negated foods.
+
             Examples (copy the food wording from the input):
             "jablko 100 g" -> {"items":[{"id":null,"name":"jablko","sourceName":"jablko","amount":100,"unit":"g"}]}
             "milk 0.5 l" -> {"items":[{"id":null,"name":"milk","sourceName":"milk","amount":0.5,"unit":"l"}]}
@@ -208,12 +213,7 @@ open class NanoDraftClient {
             Classify each of the given food items into exactly one category:
             VEGETABLE, FRUIT, SUPPLEMENT, BEVERAGE, OTHER.
 
-            Rules:
-            - VEGETABLE: vegetables, salads, fresh greens, herbs, mushrooms, beans/legumes (fresh, cooked, frozen). Potatoes and starchy tubers must be classified as OTHER.
-            - FRUIT: fresh, frozen, dried fruits and berries. Jams, sweet fruit yogurts, candies, baked goods must be classified as OTHER.
-            - SUPPLEMENT: vitamins, mineral supplements (pills, capsules, tablets, drops, powders - NOT bottled drinking water), omega-3, fish oil, creatine, melatonin, dietary supplements. Protein powder and protein bars must be classified as OTHER.
-            - BEVERAGE: water, mineral water (including Magnesia, Mattoni, etc.), tea, coffee, juice, soda, kombucha, kefir, liquid drinks. Cooking oils, syrups, sauces, soups must be classified as OTHER.
-            - OTHER: all other foods (meat, poultry, fish, dairy, bread, pastries, pasta, potatoes, sweets, snacks, protein powders, soups, composite meals).
+            ${CATEGORY_RULES.trimIndent()}
 
             Return ONLY a valid JSON object mapping each food name to its category:
             {"food name": "CATEGORY"}
@@ -264,7 +264,34 @@ fun parseCustomFoodJson(raw: String): CustomFoodParsed? {
     }
     val jsonCandidate = raw.substring(start, end + 1).trim()
     return runCatching {
-        com.google.gson.Gson().fromJson(jsonCandidate, CustomFoodParsed::class.java)
+        val obj = com.google.gson.JsonParser().parse(jsonCandidate).asJsonObject
+        fun str(key: String): String? {
+            val el = obj.get(key) ?: return null
+            if (el.isJsonNull || !el.isJsonPrimitive) return null
+            return el.asString.trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        }
+        fun num(key: String): Double? {
+            val el = obj.get(key) ?: return null
+            if (el.isJsonNull || !el.isJsonPrimitive) return null
+            val prim = el.asJsonPrimitive
+            val v = when {
+                prim.isNumber -> prim.asDouble
+                prim.isString -> prim.asString.trim().replace(',', '.').toDoubleOrNull()
+                else -> null
+            }
+            return v?.takeIf { it.isFinite() }
+        }
+        CustomFoodParsed(
+            title = str("title"),
+            energy = num("energy"),
+            protein = num("protein"),
+            carbs = num("carbs"),
+            fat = num("fat"),
+            fiber = num("fiber"),
+            sugar = num("sugar"),
+            satFat = num("satFat"),
+            salt = num("salt")
+        )
     }.getOrNull()
 }
 

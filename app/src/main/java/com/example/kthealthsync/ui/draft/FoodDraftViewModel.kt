@@ -27,9 +27,10 @@ class FoodDraftViewModel(
     application: Application,
     private val saved: SavedStateHandle
 ) : AndroidViewModel(application) {
-    private val client = NanoDraftClient()
-    private val prefs = PreferencesManager(application)
-    private val repository = KalorickeRepository(prefs = prefs)
+    private val app = application as? com.example.kthealthsync.NutriusApplication
+    private val client = app?.nanoDraftClient ?: NanoDraftClient()
+    private val prefs = app?.preferencesManager ?: PreferencesManager(application)
+    private val repository = app?.repository ?: KalorickeRepository(prefs = prefs, nanoClient = client)
     private val historyProvider = RecentFoodHistoryProvider(repository)
     private val gson = Gson()
     val input = saved.getStateFlow("input", "")

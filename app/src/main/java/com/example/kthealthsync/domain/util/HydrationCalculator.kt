@@ -18,9 +18,16 @@ object HydrationCalculator {
      * Zero hardcoded name dictionaries.
      */
     fun parseLiquidVolumeMl(food: Foodstuff, category: FoodCategory? = null): Double {
+        return parseLiquidVolumeMl(food) { item -> if (item === food) category else null }
+    }
+
+    fun parseLiquidVolumeMl(
+        food: Foodstuff,
+        categoryResolver: (Foodstuff) -> FoodCategory?
+    ): Double {
         val components = food.foodstuff ?: food.items ?: food.ingredients ?: food.components
         if (!components.isNullOrEmpty()) {
-            val compVol = components.sumOf { parseLiquidVolumeMl(it, category) }
+            val compVol = components.sumOf { parseLiquidVolumeMl(it, categoryResolver) }
             if (compVol > 0) return compVol
         }
 
@@ -31,7 +38,7 @@ object HydrationCalculator {
         }
 
         val fname = food.title ?: food.name ?: food.nazev ?: ""
-        val resolvedCategory = category ?: FoodHtmlParser.parseCategoryFromUrl(food.url, fname)
+        val resolvedCategory = categoryResolver(food) ?: FoodHtmlParser.parseCategoryFromUrl(food.url, fname)
         return parseLiquidVolumeMl(fname, food.unit, food.water, resolvedCategory)
     }
 

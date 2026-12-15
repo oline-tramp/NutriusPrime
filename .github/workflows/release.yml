@@ -21,26 +21,29 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle and validate wrapper
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@4c125117fe7c5aed11272ec4213f602f012f89f2 # v5
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           cmdline-tools-version: '12266719'
           packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
           log-accepted-android-sdk-licenses: false
+
+      - name: Run unit tests and Lint gate
+        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :wear:testDebugUnitTest :app:lintDebug :wear:lintDebug
 
       - name: Determine Release Tag
         id: release_info
@@ -54,14 +57,21 @@ jobs:
             VERSION_NAME=$(grep 'versionName = ' app/build.gradle.kts | head -n1 | sed -E 's/.*versionName = "([^"]+)".*/\1/')
             TAG="v${VERSION_NAME}"
           fi
-          echo "tag=${TAG}" >> $GITHUB_OUTPUT
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved release tag: ${TAG}"
 
       - name: Decode Release Keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
         run: |
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "ERROR: RELEASE_KEYSTORE_BASE64 secret is missing" >&2
+            exit 1
+          fi
           mkdir -p ~/.android
-          echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > ~/.android/nutrius_release.jks
-          echo "${{ secrets.RELEASE_KEYSTORE_PASSWORD }}" > ~/.android/nutrius_release.pass
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > ~/.android/nutrius_release.jks
+          printf '%s' "$RELEASE_KEYSTORE_PASSWORD" > ~/.android/nutrius_release.pass
           chmod 600 ~/.android/nutrius_release.*
 
       - name: Build Signed Release APKs
@@ -72,7 +82,7 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: ./gradlew --no-daemon --stacktrace :app:assembleRelease :wear:assembleRelease
 
-      - name: Prepare APK Assets
+      - name: Prepare APK Assets and Checksums
         id: prepare_asset
         run: |
           TAG="${{ steps.release_info.outputs.tag }}"
@@ -80,17 +90,20 @@ jobs:
           WEAR_APK_NAME="NutriusPrime-Wear-${TAG}.apk"
           cp app/build/outputs/apk/release/app-release.apk "${APK_NAME}"
           cp wear/build/outputs/apk/release/wear-release.apk "${WEAR_APK_NAME}"
-          echo "apk_path=${APK_NAME}" >> $GITHUB_OUTPUT
-          echo "wear_apk_path=${WEAR_APK_NAME}" >> $GITHUB_OUTPUT
+          sha256sum "${APK_NAME}" "${WEAR_APK_NAME}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          echo "apk_path=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "wear_apk_path=${WEAR_APK_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.release_info.outputs.tag }}
           name: NutriusPrime ${{ steps.release_info.outputs.tag }}
           files: |
             ${{ steps.prepare_asset.outputs.apk_path }}
             ${{ steps.prepare_asset.outputs.wear_apk_path }}
+            SHA256SUMS.txt
           generate_release_notes: true
           draft: false
           prerelease: false

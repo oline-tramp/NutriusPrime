@@ -282,7 +282,7 @@ interface KalorickeApiService {
         @Header("Cookie") cookie: String,
         @Header("User-Agent") userAgent: String = "Mozilla/5.0",
         @Header("Accept") accept: String = "application/json"
-    ): List<AutocompleteResponseItem>
+    ): retrofit2.Response<List<AutocompleteResponseItem>>
 
     @GET("autocomplete/favorites?format=json")
     suspend fun getFavoriteFoodstuff(
@@ -291,7 +291,7 @@ interface KalorickeApiService {
         @Header("Cookie") cookie: String,
         @Header("User-Agent") userAgent: String = "Mozilla/5.0",
         @Header("Accept") accept: String = "application/json"
-    ): List<AutocompleteResponseItem>
+    ): retrofit2.Response<List<AutocompleteResponseItem>>
 
     @GET("autocomplete/meals?format=json")
     suspend fun getMyMeals(
@@ -324,7 +324,7 @@ interface KalorickeApiService {
         @Header("User-Agent") userAgent: String = "Mozilla/5.0 (Linux; Android 14; Pixel 7 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
         @Header("Accept") accept: String = "application/json, text/plain, */*",
         @Header("Accept-Language") language: String? = null
-    ): List<AutocompleteResponseItem>
+    ): retrofit2.Response<List<AutocompleteResponseItem>>
 
     @POST("user/foodstuff/add?format=json")
     suspend fun addFoodstuff(
@@ -384,61 +384,6 @@ interface KalorickeApiService {
     ): DiaryActionResponse
 }
 
-suspend fun KalorickeApiService.getDiaryWithAutoLogin(
-    date: String,
-    prefs: PreferencesManager,
-    maxRetries: Int = 3
-): DiaryResponse {
-    var cookie = prefs.cookieFlow.first()
-    if (cookie.isBlank()) throw Exception("No cookie available")
-    
-    var lastEx: Exception? = null
-    for (attempt in 1..maxRetries) {
-        try {
-            return getDiary(date, cookie)
-        } catch (e: Exception) {
-            lastEx = e
-            val code = (e as? retrofit2.HttpException)?.code()
-            val errorMsg = e.message ?: ""
-            val isAuthError = code == 302 || code == 401 || errorMsg.contains("302") || errorMsg.contains("401")
-            
-            if (isAuthError) {
-                val email = prefs.emailFlow.first()
-                val passHash = prefs.passwordHashFlow.first()
-                DebugLogger.addActionLog("Session expired (302/401). Saved creds: email=${email.isNotEmpty()}, hash=${passHash.isNotEmpty()}")
-                
-                if (email.isNotEmpty() && passHash.isNotEmpty()) {
-                    DebugLogger.addActionLog("Attempting auto-login...")
-                    try {
-                        val loginResp = login(LoginRequest(email, passHash))
-                        if (loginResp.isSuccessful && loginResp.body()?.code == 0) {
-                            val jsessionCookie = loginResp.headers().values("Set-Cookie").firstOrNull { it.contains("JSESSIONID") }
-                            if (jsessionCookie != null) {
-                                cookie = jsessionCookie.substringBefore(";")
-                                prefs.saveCookie(cookie)
-                                DebugLogger.addActionLog("Auto-login successful, retrying fetch...")
-                                continue
-                            }
-                        } else {
-                            DebugLogger.addActionLog("Auto-login failed. Server returned code ${loginResp.code()}")
-                        }
-                    } catch (loginEx: Exception) {
-                        DebugLogger.addActionLog("Auto-login request failed: ${loginEx.message}")
-                    }
-                } else {
-                    DebugLogger.addActionLog("Cannot auto-login: No credentials saved.")
-                }
-            } else {
-                DebugLogger.addActionLog("Fetch error (not 302): $errorMsg")
-            }
-            if (attempt < maxRetries) {
-                kotlinx.coroutines.delay(attempt * 350L)
-            }
-        }
-    }
-    throw lastEx ?: Exception("Failed to fetch diary after $maxRetries attempts")
-}
-
 object RetrofitClient {
     private const val BASE_URL = "https://www.kaloricketabulky.cz/"
 
@@ -448,7 +393,7 @@ object RetrofitClient {
             .followSslRedirects(false)
             .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-            .addInterceptor(LoggingInterceptor())
+            .addInterceptor(LoggingInterceptor(captureResponseBody = BuildConfig.DEBUG))
             .build()
 
         val retrofit = Retrofit.Builder()
@@ -457,14 +402,5 @@ object RetrofitClient {
             .addConverterFactory(GsonConverterFactory.create())
             .build()
         retrofit.create(KalorickeApiService::class.java)
-    }
-}
-
-object MacroCache {
-    private val cache = mutableMapOf<String, Map<String, Double>>()
-    
-    fun get(url: String) = cache[url]
-    fun put(url: String, data: Map<String, Double>) {
-        cache[url] = data
     }
 }

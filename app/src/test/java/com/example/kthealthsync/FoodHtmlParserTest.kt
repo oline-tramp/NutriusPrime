@@ -125,6 +125,8 @@ class FoodHtmlParserTest {
         assertEquals(FoodCategory.OTHER, FoodHtmlParser.parseCategoryFromUrl("zelenina/brambory-a-topinambury"))
         assertEquals(FoodCategory.FRUIT, FoodHtmlParser.parseCategoryFromUrl("ovoce/jablko"))
         assertEquals(FoodCategory.BEVERAGE, FoodHtmlParser.parseCategoryFromUrl("napoje/voda-neperliva"))
+        assertEquals(FoodCategory.BEVERAGE, FoodHtmlParser.parseCategoryFromUrl("nealkoholicke-napoje/pomelo-grep-birell"))
+        assertEquals(FoodCategory.OTHER, FoodHtmlParser.parseCategoryFromUrl("alkoholicke-napoje/vino-cervene"))
         assertEquals(FoodCategory.BEVERAGE, FoodHtmlParser.parseCategoryFromUrl("napoje/caj-zeleny"))
         assertEquals(FoodCategory.SUPPLEMENT, FoodHtmlParser.parseCategoryFromUrl("doplnky-stravy/omega-3"))
         assertEquals(FoodCategory.OTHER, FoodHtmlParser.parseCategoryFromUrl("doplnky-stravy/whey-protein", "100% Whey Protein"))

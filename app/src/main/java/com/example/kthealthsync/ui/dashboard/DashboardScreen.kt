@@ -47,7 +47,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -67,7 +68,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -127,20 +127,6 @@ fun DashboardScreen(
 
     val pullToRefreshState = rememberPullToRefreshState()
 
-    if (pullToRefreshState.isRefreshing) {
-        LaunchedEffect(true) {
-            viewModel.refresh(silent = true)
-        }
-    }
-
-    LaunchedEffect(isRefreshing) {
-        if (isRefreshing) {
-            pullToRefreshState.startRefresh()
-        } else {
-            pullToRefreshState.endRefresh()
-        }
-    }
-
     val today = LocalCalendarDay.current.date
     val isToday = selectedDate == today
     val dateDisplay = dateLabel(selectedDate, today, strings, compact = true)
@@ -193,17 +179,21 @@ fun DashboardScreen(
                     }
                 },
                 actions = {
-                    val infiniteTransition = rememberInfiniteTransition(label = "refresh_spin")
-                    val spinRotation by infiniteTransition.animateFloat(
-                        initialValue = 0f,
-                        targetValue = 360f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(1000, easing = LinearEasing),
-                            repeatMode = RepeatMode.Restart
-                        ),
-                        label = "spin"
-                    )
-                    val iconRotation = if (isRefreshing) spinRotation else 0f
+                    val iconRotation = if (isRefreshing) {
+                        val infiniteTransition = rememberInfiniteTransition(label = "refresh_spin")
+                        val spinRotation by infiniteTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(1000, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart
+                            ),
+                            label = "spin"
+                        )
+                        spinRotation
+                    } else {
+                        0f
+                    }
 
                     IconButton(
                         onClick = {
@@ -224,8 +214,10 @@ fun DashboardScreen(
                     }) {
                         Icon(Icons.Default.Share, contentDescription = strings.shareDayTitle)
                     }
-                    IconButton(onClick = onDebugClick) {
-                        Icon(Icons.Default.Info, contentDescription = "Debug")
+                    if (com.example.kthealthsync.BuildConfig.DEBUG) {
+                        IconButton(onClick = onDebugClick) {
+                            Icon(Icons.Default.Info, contentDescription = "Debug")
+                        }
                     }
                     IconButton(onClick = onSettingsClick) {
                         Icon(Icons.Default.Settings, contentDescription = strings.settingsTitle)
@@ -378,11 +370,23 @@ fun DashboardScreen(
             }
         }
 
-        Box(
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = { viewModel.refresh(silent = true) },
+            state = pullToRefreshState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullToRefreshState,
+                    isRefreshing = isRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    containerColor = Color(0xFF242424),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            },
             modifier = Modifier
                 .padding(padding)
+                .consumeWindowInsets(padding)
                 .fillMaxSize()
-                .nestedScroll(pullToRefreshState.nestedScrollConnection)
         ) {
             Column(
                 modifier = Modifier
@@ -818,13 +822,6 @@ fun DashboardScreen(
                     Text(strings.dateToday)
                 }
             }
-
-            PullToRefreshContainer(
-                state = pullToRefreshState,
-                modifier = Modifier.align(Alignment.TopCenter),
-                containerColor = Color(0xFF242424),
-                contentColor = MaterialTheme.colorScheme.primary
-            )
         }
 
         // Move Dialog
@@ -859,14 +856,16 @@ fun DashboardScreen(
             val targetFoods = singleCloneTargetFood?.let { listOf(it) } ?: allValidFoods.filter { selectedEntryIds.contains(it.id) }
             if (targetFoods.size == 1) {
                 val food = targetFoods.first()
-                val currentMealId = (uiState as? DashboardUiState.Success)?.diaryResponse?.data?.times?.find { time ->
+                val allTimes = (uiState as? DashboardUiState.Success)?.diaryResponse?.data?.times.orEmpty()
+                val currentMealId = allTimes.find { time ->
+                    !food.id.isNullOrBlank() && time.foodstuff?.any { it.id == food.id } == true
+                }?.id ?: allTimes.find { time ->
                     time.foodstuff?.any {
-                        (it.id != null && it.id == food.id) ||
-                        (it.guid != null && it.guid == food.guid) ||
-                        (it.guidRecipe != null && it.guidRecipe == food.guidRecipe) ||
-                        (it.guidType != null && it.guidType == food.guidType) ||
-                        (it.name != null && it.name.equals(food.name, ignoreCase = true)) ||
-                        (it.title != null && it.title.equals(food.title, ignoreCase = true))
+                        (!food.guid.isNullOrBlank() && it.guid == food.guid) ||
+                        (!food.guidRecipe.isNullOrBlank() && it.guidRecipe == food.guidRecipe) ||
+                        (!food.guidType.isNullOrBlank() && it.guidType == food.guidType) ||
+                        (!food.name.isNullOrBlank() && it.name.equals(food.name, ignoreCase = true)) ||
+                        (!food.title.isNullOrBlank() && it.title.equals(food.title, ignoreCase = true))
                     } == true
                 }?.id ?: "1"
 
@@ -951,6 +950,11 @@ fun DashboardScreen(
         if (showDeleteDialog) {
             val targetIds = singleDeleteTargetId?.let { setOf(it) } ?: selectedEntryIds
             if (targetIds.isNotEmpty()) {
+                val singleFoodTitle = if (targetIds.size == 1) {
+                    val targetId = targetIds.first()
+                    val matchedFood = allValidFoods.firstOrNull { it.id == targetId }
+                    matchedFood?.title ?: matchedFood?.name ?: matchedFood?.nazev ?: strings.unnamedFood
+                } else ""
                 AlertDialog(
                     onDismissRequest = {
                         showDeleteDialog = false
@@ -959,7 +963,7 @@ fun DashboardScreen(
                     title = { Text(strings.deleteConfirmTitle) },
                     text = {
                         Text(
-                            if (targetIds.size == 1) String.format(strings.deleteSingleConfirmText, "")
+                            if (targetIds.size == 1) String.format(strings.deleteSingleConfirmText, singleFoodTitle)
                             else String.format(strings.deleteMultiConfirmText, targetIds.size)
                         )
                     },
@@ -1006,8 +1010,10 @@ fun MacroItem(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val pct = if (goal > 0) (amount / goal * 100).toInt() else null
+    val pct = if (goal > 0) kotlin.math.round(amount / goal * 100.0).toLong() else null
     val progress = if (goal > 0) (amount / goal).toFloat().coerceIn(0f, 1f) else 0f
+    val amountDisplay = kotlin.math.round(amount).toLong()
+    val goalDisplay = kotlin.math.round(goal).toLong()
 
     Card(
         onClick = onClick,
@@ -1038,10 +1044,12 @@ fun MacroItem(
                 if (pct != null) {
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "$pct%",
-                        color = if (pct > 105) Color(0xFFFFB74D) else Color(0xFFB0BEC5),
+                        text = if (pct > 999L) "999+%" else "$pct%",
+                        color = if (pct > 105L) Color(0xFFFFB74D) else Color(0xFFB0BEC5),
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -1049,11 +1057,12 @@ fun MacroItem(
             Spacer(modifier = Modifier.height(3.dp))
 
             Text(
-                text = if (goal > 0) "${amount.toInt()} / ${goal.toInt()} g" else "${amount.toInt()} g",
+                text = if (goal > 0) "$amountDisplay / $goalDisplay g" else "$amountDisplay g",
                 color = Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -1643,7 +1652,7 @@ fun DailyDiarySpoiler(
             val spoilerRoot = spoilerCoordinates?.localToRoot(Offset.Zero) ?: Offset.Zero
             val localOffset = dragInfo.rootPointer - spoilerRoot
             val title = dragInfo.food.title ?: dragInfo.food.name ?: dragInfo.food.nazev ?: strings.unnamedFood
-            val kcal = NutrientParser.parseNutrient(dragInfo.food.energy).toInt()
+            val kcal = kotlin.math.round(NutrientParser.parseNutrient(dragInfo.food.energy)).toLong()
             val isCloneAction = currentDropAction == DropAction.CLONE
             val isTargetValid = when {
                 hoveredMealId == null -> false
@@ -1796,9 +1805,11 @@ fun MealTimeGroup(
                     }
                     if (foods.isNotEmpty()) {
                         Text(
-                            text = "${mealKcal.toInt()} ${strings.kcalUnit}",
+                            text = "${kotlin.math.round(mealKcal).toLong()} ${strings.kcalUnit}",
                             fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -2002,10 +2013,10 @@ fun FoodEntryRow(
 ) {
     val strings = LocalAppStrings.current
     val title = food.title ?: food.name ?: food.nazev ?: strings.unnamedFood
-    val energyKcal = NutrientParser.parseNutrient(food.energy).toInt()
-    val protein = NutrientParser.parseNutrient(food.protein).toInt()
-    val fat = NutrientParser.parseNutrient(food.fat).toInt()
-    val carbs = NutrientParser.parseNutrient(food.carbohydrate).toInt()
+    val energyKcal = kotlin.math.round(NutrientParser.parseNutrient(food.energy)).toLong()
+    val protein = kotlin.math.round(NutrientParser.parseNutrient(food.protein)).toLong()
+    val fat = kotlin.math.round(NutrientParser.parseNutrient(food.fat)).toLong()
+    val carbs = kotlin.math.round(NutrientParser.parseNutrient(food.carbohydrate)).toLong()
 
     var handleCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val haptic = LocalHapticFeedback.current
@@ -2095,29 +2106,36 @@ fun FoodEntryRow(
                     }
                 }
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.padding(top = 3.dp)
             ) {
                 if (!food.unit.isNullOrBlank()) {
                     Text(
                         text = food.unit,
                         fontSize = 11.sp,
-                        color = Color(0xFF9E9E9E)
+                        color = Color(0xFF9E9E9E),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
                 }
                 Text(
                     text = "$energyKcal ${strings.kcalUnit}",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFFFD54F)
+                    color = Color(0xFFFFD54F),
+                    maxLines = 1,
+                    softWrap = false
                 )
-                Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "${strings.proteinShort}:$protein ${strings.fatShort}:$fat ${strings.carbsShort}:$carbs",
                     fontSize = 10.sp,
-                    color = Color.Gray
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -2206,7 +2224,7 @@ fun FoodEntryRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MoveEntriesDialog(
     count: Int,
@@ -2216,11 +2234,13 @@ fun MoveEntriesDialog(
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
-    var selectedMealTimeId by remember { mutableStateOf("1") }
-    var mealExpanded by remember { mutableStateOf(false) }
     val mealOptions = remember(strings) { MealTimeUtils.getStandardMealOptions(strings) }
-    var targetDate by remember { mutableStateOf(currentDate) }
     val formatter = remember { DateTimeFormatter.ofPattern("dd.MM.yyyy") }
+    var targetDate by remember { mutableStateOf(currentDate) }
+    var selectedMealTimeId by remember(currentDate) {
+        mutableStateOf(MealTimeUtils.getDefaultMealTimeGuid(currentDate.format(formatter), mealOptions))
+    }
+    var mealExpanded by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2244,30 +2264,31 @@ fun MoveEntriesDialog(
 
                 // Date selection chips
                 Text(
-                    text = targetDate.format(formatter),
+                    text = dateLabel(targetDate, LocalCalendarDay.current.date, strings),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     FilterChip(
                         selected = targetDate == currentDate,
                         onClick = { targetDate = currentDate },
-                        label = { Text(strings.dateThisDay, fontSize = 11.sp) }
+                        label = { Text(strings.dateThisDay, fontSize = 11.sp, maxLines = 1, softWrap = false) }
                     )
                     FilterChip(
                         selected = targetDate == LocalCalendarDay.current.date,
                         onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date },
-                        label = { Text(strings.dateToday, fontSize = 11.sp) }
+                        label = { Text(strings.dateToday, fontSize = 11.sp, maxLines = 1, softWrap = false) }
                     )
                     FilterChip(
                         selected = targetDate == LocalCalendarDay.current.date.minusDays(1),
                         onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date.minusDays(1) },
-                        label = { Text(strings.dateYesterday, fontSize = 11.sp) }
+                        label = { Text(strings.dateYesterday, fontSize = 11.sp, maxLines = 1, softWrap = false) }
                     )
                 }
 

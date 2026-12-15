@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tile_today_label">Nutrius Сегодня</string>
+    <string name="tile_today_description">Калории, БЖУ за день и быстрое добавление еды</string>
+</resources>

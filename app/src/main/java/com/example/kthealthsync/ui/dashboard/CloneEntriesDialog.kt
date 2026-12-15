@@ -25,7 +25,7 @@ import com.example.kthealthsync.domain.time.dateLabel
 import com.example.kthealthsync.NutriusApplication
 import java.time.format.DateTimeFormatter
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CloneEntriesDialog(
     count: Int,
@@ -35,11 +35,13 @@ fun CloneEntriesDialog(
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
-    var selectedMealTimeId by remember { mutableStateOf("1") }
-    var mealExpanded by remember { mutableStateOf(false) }
     val mealOptions = remember(strings) { MealTimeUtils.getStandardMealOptions(strings) }
-    var targetDate by remember { mutableStateOf(currentDate) }
     val formatter = remember { DateTimeFormatter.ofPattern("dd.MM.yyyy") }
+    var targetDate by remember { mutableStateOf(currentDate) }
+    var selectedMealTimeId by remember(currentDate) {
+        mutableStateOf(MealTimeUtils.getDefaultMealTimeGuid(currentDate.format(formatter), mealOptions))
+    }
+    var mealExpanded by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -69,24 +71,25 @@ fun CloneEntriesDialog(
                     fontWeight = FontWeight.Medium
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     FilterChip(
                         selected = targetDate == currentDate,
                         onClick = { targetDate = currentDate },
-                        label = { Text(strings.dateThisDay, fontSize = 11.sp) }
+                        label = { Text(strings.dateThisDay, fontSize = 11.sp, maxLines = 1, softWrap = false) }
                     )
                     FilterChip(
                         selected = targetDate == LocalCalendarDay.current.date,
                         onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date },
-                        label = { Text(strings.dateToday, fontSize = 11.sp) }
+                        label = { Text(strings.dateToday, fontSize = 11.sp, maxLines = 1, softWrap = false) }
                     )
                     FilterChip(
                         selected = targetDate == LocalCalendarDay.current.date.plusDays(1),
                         onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date.plusDays(1) },
-                        label = { Text(strings.dateTomorrow, fontSize = 11.sp) }
+                        label = { Text(strings.dateTomorrow, fontSize = 11.sp, maxLines = 1, softWrap = false) }
                     )
                 }
 

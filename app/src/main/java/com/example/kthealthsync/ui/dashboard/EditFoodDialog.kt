@@ -38,6 +38,7 @@ import com.example.kthealthsync.domain.model.LocalAppStrings
 import com.example.kthealthsync.domain.model.MealPortion
 import com.example.kthealthsync.domain.model.NutrientGoals
 import com.example.kthealthsync.domain.model.PersonalMealForm
+import com.example.kthealthsync.domain.util.FoodPortionUtils
 import com.example.kthealthsync.domain.util.MealTimeUtils
 import com.example.kthealthsync.domain.util.NutrientParser
 import java.time.LocalDate
@@ -45,70 +46,9 @@ import com.example.kthealthsync.domain.time.LocalCalendarDay
 import com.example.kthealthsync.domain.time.dateLabel
 import com.example.kthealthsync.NutriusApplication
 import java.time.format.DateTimeFormatter
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.round
 import kotlinx.coroutines.launch
 
-private fun formatAmount(value: Double): String {
-    if (abs(value - round(value)) < 1e-4) {
-        return round(value).toInt().toString()
-    }
-    val rounded = round(value * 100.0) / 100.0
-    if (abs(rounded - round(rounded)) < 1e-4) {
-        return round(rounded).toInt().toString()
-    }
-    return String.format(Locale.US, "%.2f", rounded).trimEnd('0').trimEnd('.')
-}
-
-private fun formatDouble(d: Double?): String? {
-    if (d == null || d <= 0.0) return null
-    return formatAmount(d)
-}
-
-private fun formatNumber(value: Double?): String? {
-    if (value == null) return null
-    return formatAmount(value)
-}
-
-private val MULT_MATCH_REGEX = "^([\\d.]+)\\s*x\\s*([\\d.]+)?\\s*(.*)$".toRegex()
-private val SIMPLE_MATCH_REGEX = "^([\\d.]+)\\s*([a-zA-Z]+)$".toRegex()
-
-private fun parseInitialAmountAndUnit(unitStr: String?): Pair<String, String?> {
-    if (unitStr.isNullOrBlank()) return "100" to null
-    val normalized = unitStr.replace("\u00a0", " ").replace(",", ".").trim()
-
-    // 1. Multiplier pattern: "150 x 1 g", "2 x kus (120 g)", "1 x 1.5 l"
-    val multMatch = MULT_MATCH_REGEX.find(normalized)
-    if (multMatch != null) {
-        val count = multMatch.groupValues[1]
-        val rest = multMatch.groupValues[3].trim().ifBlank { multMatch.groupValues[2].trim() }
-        val countDouble = count.toDoubleOrNull()
-        val countStr = if (countDouble != null && countDouble == countDouble.toInt().toDouble()) countDouble.toInt().toString() else count
-        return countStr to rest
-    }
-
-    // 2. Simple pattern: "150 g", "250 ml", "0.5 kg"
-    val simpleMatch = SIMPLE_MATCH_REGEX.find(normalized)
-    if (simpleMatch != null) {
-        val amount = simpleMatch.groupValues[1]
-        val unit = simpleMatch.groupValues[2].lowercase()
-        val amountDouble = amount.toDoubleOrNull()
-        val amountStr = if (amountDouble != null && amountDouble == amountDouble.toInt().toDouble()) amountDouble.toInt().toString() else amount
-        return amountStr to unit
-    }
-
-    // 3. Fallback: extract portion grams
-    val g = NutrientParser.parsePortionGrams(unitStr)
-    if (g > 0) {
-        val gStr = if (g == g.toInt().toDouble()) g.toInt().toString() else String.format(Locale.US, "%.1f", g)
-        return gStr to "g"
-    }
-
-    return "100" to null
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EditFoodDialog(
     food: Foodstuff,
@@ -127,11 +67,11 @@ fun EditFoodDialog(
 
     val timeOptions = remember(strings) { MealTimeUtils.getStandardMealOptions(strings) }
 
-    val (parsedInitAmount, parsedInitUnit) = remember(food.unit) {
-        parseInitialAmountAndUnit(food.unit)
+    val parsedInit = remember(food.unit) {
+        FoodPortionUtils.parseInitialAmountAndUnit(food.unit)
     }
 
-    var amountText by remember { mutableStateOf(parsedInitAmount) }
+    var amountText by remember { mutableStateOf(parsedInit.amountText) }
     var selectedUnit by remember { mutableStateOf<FoodFormUnitOption?>(null) }
     var unitOptions by remember { mutableStateOf<List<FoodFormUnitOption>>(emptyList()) }
     var selectedTimeGuid by remember { mutableStateOf(initialMealTimeId) }
@@ -164,30 +104,31 @@ fun EditFoodDialog(
         return
     }
 
-    // Macro density base per 100g
-    val portionGrams = remember(food.unit) {
-        NutrientParser.parsePortionGrams(food.unit).coerceAtLeast(1.0)
+    // Macro density base per 100g (or per initial custom portion for custom foods)
+    val initialPortionGrams = remember(food.unit) {
+        val g = NutrientParser.parsePortionGrams(food.unit)
+        if (g > 0.0) g else 100.0
     }
     var energyPer100 by remember {
-        mutableDoubleStateOf(NutrientParser.parseNutrient(food.energy) / portionGrams * 100.0)
+        mutableDoubleStateOf(NutrientParser.parseNutrient(food.energy) / initialPortionGrams * 100.0)
     }
     var proteinPer100 by remember {
-        mutableDoubleStateOf(NutrientParser.parseNutrient(food.protein) / portionGrams * 100.0)
+        mutableDoubleStateOf(NutrientParser.parseNutrient(food.protein) / initialPortionGrams * 100.0)
     }
     var carbsPer100 by remember {
-        mutableDoubleStateOf(NutrientParser.parseNutrient(food.carbohydrate) / portionGrams * 100.0)
+        mutableDoubleStateOf(NutrientParser.parseNutrient(food.carbohydrate) / initialPortionGrams * 100.0)
     }
     var fatPer100 by remember {
-        mutableDoubleStateOf(NutrientParser.parseNutrient(food.fat) / portionGrams * 100.0)
+        mutableDoubleStateOf(NutrientParser.parseNutrient(food.fat) / initialPortionGrams * 100.0)
     }
     var fiberPer100 by remember {
-        mutableDoubleStateOf(NutrientParser.parseNutrient(food.fiber) / portionGrams * 100.0)
+        mutableDoubleStateOf(NutrientParser.parseNutrient(food.fiber) / initialPortionGrams * 100.0)
     }
     var sugarPer100 by remember {
-        mutableDoubleStateOf(NutrientParser.parseNutrient(food.sugar) / portionGrams * 100.0)
+        mutableDoubleStateOf(NutrientParser.parseNutrient(food.sugar) / initialPortionGrams * 100.0)
     }
     var saltPer100 by remember {
-        mutableDoubleStateOf(NutrientParser.parseNutrient(food.salt) / portionGrams * 100.0)
+        mutableDoubleStateOf(NutrientParser.parseNutrient(food.salt) / initialPortionGrams * 100.0)
     }
 
     val initKcal = remember(food.energy) { NutrientParser.parseNutrient(food.energy) }
@@ -197,18 +138,35 @@ fun EditFoodDialog(
     val initFiber = remember(food.fiber) { NutrientParser.parseNutrient(food.fiber) }
     val initSugar = remember(food.sugar) { NutrientParser.parseNutrient(food.sugar) }
     val initSalt = remember(food.salt) { NutrientParser.parseNutrient(food.salt) }
+    val initWater = remember(food.water) { NutrientParser.parseNutrient(food.water) }
 
-    var energyText by remember { mutableStateOf(formatNumber(initKcal) ?: "") }
-    var proteinText by remember { mutableStateOf(formatNumber(initProt) ?: "") }
-    var carbsText by remember { mutableStateOf(formatNumber(initCarbs) ?: "") }
-    var fatText by remember { mutableStateOf(formatNumber(initFat) ?: "") }
-    var fiberText by remember { mutableStateOf(formatNumber(initFiber) ?: "") }
-    var sugarText by remember { mutableStateOf(formatNumber(initSugar) ?: "") }
-    var saltText by remember { mutableStateOf(formatNumber(initSalt) ?: "") }
+    var energyText by remember { mutableStateOf(FoodPortionUtils.formatNonNegative(initKcal) ?: "0") }
+    var proteinText by remember { mutableStateOf(FoodPortionUtils.formatNonNegative(initProt) ?: "0") }
+    var carbsText by remember { mutableStateOf(FoodPortionUtils.formatNonNegative(initCarbs) ?: "0") }
+    var fatText by remember { mutableStateOf(FoodPortionUtils.formatNonNegative(initFat) ?: "0") }
+    var fiberText by remember { mutableStateOf(FoodPortionUtils.formatNonNegative(initFiber) ?: "0") }
+    var sugarText by remember { mutableStateOf(FoodPortionUtils.formatNonNegative(initSugar) ?: "0") }
+    var saltText by remember { mutableStateOf(FoodPortionUtils.formatNonNegative(initSalt) ?: "0") }
 
     var isLinked by remember { mutableStateOf(true) }
     var hasCustomizedMacros by remember { mutableStateOf(false) }
     var showMoreDetails by remember { mutableStateOf(initSugar > 0.0 || initSalt > 0.0) }
+
+    val isPersonalMealCandidate = food.isRecipe == true ||
+            !food.components.isNullOrEmpty() ||
+            !food.guidRecipe.isNullOrBlank() ||
+            food.type == "meal" ||
+            food.guidType == "meal"
+
+    val rawCandidateGuid = food.guidRecipe?.takeIf { it.isNotBlank() }
+        ?: (if (food.guidType != "meal") food.guidType else null)?.takeIf { it.isNotBlank() }
+        ?: (if (food.guid != "meal") food.guid else null)?.takeIf { it.isNotBlank() }
+        ?: ""
+
+    val productGuid = rawCandidateGuid
+    val isCustomFood = !isPersonalMealCandidate && (rawCandidateGuid.isBlank() || rawCandidateGuid == "0") && food.url.isNullOrBlank()
+    var isMacroEditExpanded by remember(food) { mutableStateOf(isCustomFood) }
+    var personalMealForm by remember { mutableStateOf<PersonalMealForm?>(null) }
 
     var activeEditingField by remember { mutableStateOf<String?>(null) }
     var baseAmount by remember { mutableStateOf<Double?>(null) }
@@ -220,39 +178,57 @@ fun EditFoodDialog(
     var baseSugar by remember { mutableStateOf<Double?>(null) }
     var baseSalt by remember { mutableStateOf<Double?>(null) }
 
+    val initialCustomAmount = remember(food.unit, parsedInit) {
+        if (food.unit.isNullOrBlank()) 1.0 else parsedInit.amount.takeIf { it > 0.0 } ?: 1.0
+    }
+
+    fun recalculateStandardMacros(amt: Double, mult: Double) {
+        val safeAmt = amt.coerceAtLeast(0.0)
+        val effGrams = safeAmt * mult
+        val scale = if (isCustomFood) {
+            safeAmt / initialCustomAmount
+        } else {
+            effGrams / 100.0
+        }
+        energyText = FoodPortionUtils.formatNonNegative(energyPer100 * scale) ?: "0"
+        proteinText = FoodPortionUtils.formatNonNegative(proteinPer100 * scale) ?: "0"
+        carbsText = FoodPortionUtils.formatNonNegative(carbsPer100 * scale) ?: "0"
+        fatText = FoodPortionUtils.formatNonNegative(fatPer100 * scale) ?: "0"
+        fiberText = FoodPortionUtils.formatNonNegative(fiberPer100 * scale) ?: "0"
+        sugarText = FoodPortionUtils.formatNonNegative(sugarPer100 * scale) ?: "0"
+        saltText = FoodPortionUtils.formatNonNegative(saltPer100 * scale) ?: "0"
+    }
+
     fun captureBaseline(field: String) {
+        val candidate = when (field) {
+            "amount" -> FoodPortionUtils.parseNumberInput(amountText)
+            "energy" -> FoodPortionUtils.parseNumberInput(energyText)
+            "protein" -> FoodPortionUtils.parseNumberInput(proteinText)
+            "carbs" -> FoodPortionUtils.parseNumberInput(carbsText)
+            "fat" -> FoodPortionUtils.parseNumberInput(fatText)
+            "fiber" -> FoodPortionUtils.parseNumberInput(fiberText)
+            "sugar" -> FoodPortionUtils.parseNumberInput(sugarText)
+            "salt" -> FoodPortionUtils.parseNumberInput(saltText)
+            else -> null
+        }
         activeEditingField = field
-        baseAmount = amountText.replace(',', '.').trim().toDoubleOrNull()
-        baseEnergy = energyText.replace(',', '.').trim().toDoubleOrNull()
-        baseProtein = proteinText.replace(',', '.').trim().toDoubleOrNull()
-        baseCarbs = carbsText.replace(',', '.').trim().toDoubleOrNull()
-        baseFat = fatText.replace(',', '.').trim().toDoubleOrNull()
-        baseFiber = fiberText.replace(',', '.').trim().toDoubleOrNull()
-        baseSugar = sugarText.replace(',', '.').trim().toDoubleOrNull()
-        baseSalt = saltText.replace(',', '.').trim().toDoubleOrNull()
+        // Only overwrite the proportional baseline when the active field has a positive reference value
+        if (candidate != null && candidate > 0.0) {
+            baseAmount = FoodPortionUtils.parseNumberInput(amountText)
+            baseEnergy = FoodPortionUtils.parseNumberInput(energyText)
+            baseProtein = FoodPortionUtils.parseNumberInput(proteinText)
+            baseCarbs = FoodPortionUtils.parseNumberInput(carbsText)
+            baseFat = FoodPortionUtils.parseNumberInput(fatText)
+            baseFiber = FoodPortionUtils.parseNumberInput(fiberText)
+            baseSugar = FoodPortionUtils.parseNumberInput(sugarText)
+            baseSalt = FoodPortionUtils.parseNumberInput(saltText)
+        }
     }
 
     fun onFieldChange(field: String, newText: String) {
+        errorMsg = null
         if (field != "amount") {
             hasCustomizedMacros = true
-        }
-
-        if (!isLinked) {
-            when (field) {
-                "amount" -> amountText = newText
-                "energy" -> energyText = newText
-                "protein" -> proteinText = newText
-                "carbs" -> carbsText = newText
-                "fat" -> fatText = newText
-                "fiber" -> fiberText = newText
-                "sugar" -> sugarText = newText
-                "salt" -> saltText = newText
-            }
-            return
-        }
-
-        if (activeEditingField != field) {
-            captureBaseline(field)
         }
 
         when (field) {
@@ -266,7 +242,25 @@ fun EditFoodDialog(
             "salt" -> saltText = newText
         }
 
-        val newNum = newText.replace(',', '.').trim().toDoubleOrNull()
+        if (!isLinked) return
+
+        // For non-customized standard/custom foods, compute directly from base density to prevent 0/rounding drift
+        if (field == "amount" && !hasCustomizedMacros && personalMealForm == null) {
+            val newAmt = FoodPortionUtils.parseNumberInput(newText)
+            val mult = selectedUnit?.multiplier ?: 1.0
+            if (newAmt != null && newAmt >= 0.0) {
+                recalculateStandardMacros(newAmt, mult)
+            } else if (newText.isBlank()) {
+                recalculateStandardMacros(0.0, mult)
+            }
+            return
+        }
+
+        if (activeEditingField != field) {
+            captureBaseline(field)
+        }
+
+        val newNum = FoodPortionUtils.parseNumberInput(newText)
         val baseNum = when (field) {
             "amount" -> baseAmount
             "energy" -> baseEnergy
@@ -279,36 +273,18 @@ fun EditFoodDialog(
             else -> null
         }
 
-        if (newNum != null && baseNum != null && baseNum > 0.0) {
+        if (newNum != null && newNum >= 0.0 && baseNum != null && baseNum > 0.0) {
             val ratio = newNum / baseNum
-            if (field != "amount") baseAmount?.let { amountText = formatNumber(it * ratio) ?: "" }
-            if (field != "energy") baseEnergy?.let { energyText = formatNumber(it * ratio) ?: "" }
-            if (field != "protein") baseProtein?.let { proteinText = formatNumber(it * ratio) ?: "" }
-            if (field != "carbs") baseCarbs?.let { carbsText = formatNumber(it * ratio) ?: "" }
-            if (field != "fat") baseFat?.let { fatText = formatNumber(it * ratio) ?: "" }
-            if (field != "fiber") baseFiber?.let { fiberText = formatNumber(it * ratio) ?: "" }
-            if (field != "sugar") baseSugar?.let { sugarText = formatNumber(it * ratio) ?: "" }
-            if (field != "salt") baseSalt?.let { saltText = formatNumber(it * ratio) ?: "" }
+            if (field != "amount") baseAmount?.let { amountText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "energy") baseEnergy?.let { energyText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "protein") baseProtein?.let { proteinText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "carbs") baseCarbs?.let { carbsText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "fat") baseFat?.let { fatText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "fiber") baseFiber?.let { fiberText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "sugar") baseSugar?.let { sugarText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "salt") baseSalt?.let { saltText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
         }
     }
-
-    val isPersonalMealCandidate = food.isRecipe == true ||
-            !food.components.isNullOrEmpty() ||
-            !food.guidRecipe.isNullOrBlank() ||
-            food.type == "meal" ||
-            food.guidType == "meal"
-
-    val rawCandidateGuid = food.guidRecipe?.takeIf { it.isNotBlank() }
-        ?: (if (food.guidType != "meal") food.guidType else null)?.takeIf { it.isNotBlank() }
-        ?: (if (food.guid != "meal") food.guid else null)?.takeIf { it.isNotBlank() }
-        ?: ""
-
-    val recipeGuid = rawCandidateGuid
-    val productGuid = rawCandidateGuid
-    val isCustomFood = !isPersonalMealCandidate && (rawCandidateGuid.isBlank() || rawCandidateGuid == "0") && food.url.isNullOrBlank()
-    var isMacroEditExpanded by remember(food) { mutableStateOf(isCustomFood) }
-
-    var personalMealForm by remember { mutableStateOf<PersonalMealForm?>(null) }
 
     suspend fun loadStandardFoodForm(guid: String) {
         val res = viewModel.getFoodForm(guid)
@@ -318,15 +294,25 @@ fun EditFoodDialog(
         }
         unitOptions = opts
 
-        val matchedOpt = if (!parsedInitUnit.isNullOrBlank()) {
-            opts.find { opt ->
-                val optTitle = (opt.title ?: "").lowercase()
-                optTitle.contains(parsedInitUnit.lowercase()) ||
-                        parsedInitUnit.lowercase().contains(optTitle)
-            }
-        } else null
+        val (matchedOpt, matchedAmount) = FoodPortionUtils.matchUnitOption(
+            parsed = parsedInit,
+            rawUnitStr = food.unit,
+            options = opts
+        )
+        selectedUnit = matchedOpt
+        amountText = FoodPortionUtils.formatAmount(matchedAmount)
 
-        selectedUnit = matchedOpt ?: opts.find { it.multiplier == 1.0 } ?: opts.first()
+        // Refine per-100g density from matched unit & actual effective grams
+        val matchedEffGrams = matchedAmount * (matchedOpt.multiplier ?: 1.0)
+        if (matchedEffGrams > 0.0) {
+            energyPer100 = initKcal / matchedEffGrams * 100.0
+            proteinPer100 = initProt / matchedEffGrams * 100.0
+            carbsPer100 = initCarbs / matchedEffGrams * 100.0
+            fatPer100 = initFat / matchedEffGrams * 100.0
+            fiberPer100 = initFiber / matchedEffGrams * 100.0
+            sugarPer100 = initSugar / matchedEffGrams * 100.0
+            saltPer100 = initSalt / matchedEffGrams * 100.0
+        }
 
         if (!food.url.isNullOrBlank()) {
             val macros = viewModel.getFoodMacros(food.url, res.data?.url)
@@ -340,17 +326,8 @@ fun EditFoodDialog(
                 macros["sůl"]?.let { saltPer100 = it }
 
                 if (!hasCustomizedMacros) {
-                    val mult = selectedUnit?.multiplier ?: 1.0
-                    val amt = amountText.replace(',', '.').toDoubleOrNull() ?: 1.0
-                    val effGrams = amt * mult
-                    val scale = effGrams / 100.0
-                    energyText = formatNumber(energyPer100 * scale) ?: ""
-                    proteinText = formatNumber(proteinPer100 * scale) ?: ""
-                    carbsText = formatNumber(carbsPer100 * scale) ?: ""
-                    fatText = formatNumber(fatPer100 * scale) ?: ""
-                    fiberText = formatNumber(fiberPer100 * scale) ?: ""
-                    sugarText = formatNumber(sugarPer100 * scale) ?: ""
-                    saltText = formatNumber(saltPer100 * scale) ?: ""
+                    val mult = matchedOpt.multiplier ?: 1.0
+                    recalculateStandardMacros(matchedAmount, mult)
                 }
             }
         }
@@ -358,27 +335,27 @@ fun EditFoodDialog(
 
     LaunchedEffect(food) {
         if (isCustomFood) {
-            val baseUnitTitle = if (!parsedInitUnit.isNullOrBlank()) parsedInitUnit else "1 porce"
+            val baseUnitTitle = parsedInit.unitHint?.takeIf { it.isNotBlank() } ?: "1 porce"
             unitOptions = listOf(
-                FoodFormUnitOption("0000000000000001", baseUnitTitle, 1.0)
+                FoodFormUnitOption(FoodPortionUtils.DEFAULT_GRAM_UNIT_GUID, baseUnitTitle, 1.0)
             )
             selectedUnit = unitOptions.first()
-            amountText = parsedInitAmount.ifBlank { "1" }
-            energyPer100 = NutrientParser.parseNutrient(food.energy)
-            proteinPer100 = NutrientParser.parseNutrient(food.protein)
-            carbsPer100 = NutrientParser.parseNutrient(food.carbohydrate)
-            fatPer100 = NutrientParser.parseNutrient(food.fat)
-            fiberPer100 = NutrientParser.parseNutrient(food.fiber)
-            sugarPer100 = NutrientParser.parseNutrient(food.sugar)
-            saltPer100 = NutrientParser.parseNutrient(food.salt)
+            amountText = if (food.unit.isNullOrBlank()) "1" else parsedInit.amountText
+            energyPer100 = initKcal
+            proteinPer100 = initProt
+            carbsPer100 = initCarbs
+            fatPer100 = initFat
+            fiberPer100 = initFiber
+            sugarPer100 = initSugar
+            saltPer100 = initSalt
             if (!hasCustomizedMacros) {
-                energyText = formatNumber(energyPer100) ?: ""
-                proteinText = formatNumber(proteinPer100) ?: ""
-                carbsText = formatNumber(carbsPer100) ?: ""
-                fatText = formatNumber(fatPer100) ?: ""
-                fiberText = formatNumber(fiberPer100) ?: ""
-                sugarText = formatNumber(sugarPer100) ?: ""
-                saltText = formatNumber(saltPer100) ?: ""
+                energyText = FoodPortionUtils.formatNonNegative(initKcal) ?: "0"
+                proteinText = FoodPortionUtils.formatNonNegative(initProt) ?: "0"
+                carbsText = FoodPortionUtils.formatNonNegative(initCarbs) ?: "0"
+                fatText = FoodPortionUtils.formatNonNegative(initFat) ?: "0"
+                fiberText = FoodPortionUtils.formatNonNegative(initFiber) ?: "0"
+                sugarText = FoodPortionUtils.formatNonNegative(initSugar) ?: "0"
+                saltText = FoodPortionUtils.formatNonNegative(initSalt) ?: "0"
             }
             isLoadingOptions = false
             return@LaunchedEffect
@@ -411,8 +388,8 @@ fun EditFoodDialog(
 
                         selectedUnit = matchedOpt ?: form.defaultUnit
 
-                        if (amountText.isBlank() || amountText == "100") {
-                            amountText = formatAmount(form.defaultAmount)
+                        if (amountText.isBlank() || (food.unit.isNullOrBlank() && amountText == "100")) {
+                            amountText = FoodPortionUtils.formatAmount(form.defaultAmount)
                         }
                     } catch (e: Exception) {
                         loadStandardFoodForm(candidateGuid)
@@ -428,15 +405,21 @@ fun EditFoodDialog(
                     personalMealForm = form
                     unitOptions = form.units
                     selectedUnit = form.defaultUnit
-                    if (amountText.isBlank() || amountText == "100") {
-                        amountText = formatAmount(form.defaultAmount)
+                    if (amountText.isBlank() || (food.unit.isNullOrBlank() && amountText == "100")) {
+                        amountText = FoodPortionUtils.formatAmount(form.defaultAmount)
                     }
                 } catch (_: Exception) {
                     unitOptions = listOf(
-                        FoodFormUnitOption("0000000000000001", "1 g", 1.0),
+                        FoodFormUnitOption(FoodPortionUtils.DEFAULT_GRAM_UNIT_GUID, "1 g", 1.0),
                         FoodFormUnitOption("100g", "100 g", 100.0)
                     )
-                    selectedUnit = unitOptions.first()
+                    val (matchedOpt, matchedAmount) = FoodPortionUtils.matchUnitOption(
+                        parsed = parsedInit,
+                        rawUnitStr = food.unit,
+                        options = unitOptions
+                    )
+                    selectedUnit = matchedOpt
+                    amountText = FoodPortionUtils.formatAmount(matchedAmount)
                 }
             } finally {
                 isLoadingOptions = false
@@ -449,14 +432,7 @@ fun EditFoodDialog(
     val title = food.title ?: food.name ?: food.nazev ?: strings.editTitle
 
     // Calculate current preview nutrition based on user input
-    val currentAmountVal = amountText.replace(",", ".").toDoubleOrNull() ?: 0.0
-    val currentMultiplier = selectedUnit?.multiplier ?: 1.0
-    val totalEffectiveGrams = currentAmountVal * currentMultiplier
-    val scaleFactor = if (isCustomFood) {
-        currentAmountVal * currentMultiplier
-    } else {
-        totalEffectiveGrams / 100.0
-    }
+    val currentAmountVal = FoodPortionUtils.parseNumberInput(amountText) ?: 0.0
 
     val currentMealPortion = remember(personalMealForm, selectedUnit, currentAmountVal, targetDate, selectedTimeGuid) {
         if (personalMealForm != null && selectedUnit != null && currentAmountVal > 0) {
@@ -473,16 +449,39 @@ fun EditFoodDialog(
 
     LaunchedEffect(currentMealPortion) {
         if (!hasCustomizedMacros && currentMealPortion != null) {
-            energyText = formatNumber(currentMealPortion.kcal) ?: ""
-            proteinText = formatNumber(currentMealPortion.protein) ?: ""
-            carbsText = formatNumber(currentMealPortion.carbs) ?: ""
-            fatText = formatNumber(currentMealPortion.fat) ?: ""
-            fiberText = formatNumber(currentMealPortion.fiber) ?: ""
-            val ratio = if (NutrientParser.parseNutrient(food.energy) > 0) currentMealPortion.kcal / NutrientParser.parseNutrient(food.energy) else 1.0
-            sugarText = formatNumber(NutrientParser.parseNutrient(food.sugar) * ratio) ?: ""
-            saltText = formatNumber(NutrientParser.parseNutrient(food.salt) * ratio) ?: ""
+            energyText = FoodPortionUtils.formatNonNegative(currentMealPortion.kcal) ?: "0"
+            proteinText = FoodPortionUtils.formatNonNegative(currentMealPortion.protein) ?: "0"
+            carbsText = FoodPortionUtils.formatNonNegative(currentMealPortion.carbs) ?: "0"
+            fatText = FoodPortionUtils.formatNonNegative(currentMealPortion.fat) ?: "0"
+            fiberText = FoodPortionUtils.formatNonNegative(currentMealPortion.fiber) ?: "0"
+            val ratio = if (initKcal > 0) currentMealPortion.kcal / initKcal else 1.0
+            sugarText = FoodPortionUtils.formatNonNegative(initSugar * ratio) ?: "0"
+            saltText = FoodPortionUtils.formatNonNegative(initSalt * ratio) ?: "0"
         }
     }
+
+    val maxVal = FoodPortionUtils.MAX_REASONABLE_AMOUNT
+    val parsedAmount = FoodPortionUtils.parseNumberInput(amountText)
+    val isAmountValid = parsedAmount != null && parsedAmount > 0.0 && parsedAmount <= maxVal
+
+    val energyVal = FoodPortionUtils.parseNumberInput(energyText)
+    val proteinVal = FoodPortionUtils.parseNumberInput(proteinText)
+    val carbsVal = FoodPortionUtils.parseNumberInput(carbsText)
+    val fatVal = FoodPortionUtils.parseNumberInput(fatText)
+    val fiberVal = FoodPortionUtils.parseNumberInput(fiberText)
+    val sugarVal = FoodPortionUtils.parseNumberInput(sugarText)
+    val saltVal = FoodPortionUtils.parseNumberInput(saltText)
+
+    val shouldSaveAsCustomNow = isCustomFood || hasCustomizedMacros
+    val areMacrosValid = !shouldSaveAsCustomNow || (
+            energyVal != null && energyVal in 0.0..maxVal &&
+            proteinVal != null && proteinVal in 0.0..maxVal &&
+            carbsVal != null && carbsVal in 0.0..maxVal &&
+            fatVal != null && fatVal in 0.0..maxVal &&
+            (fiberText.isBlank() || (fiberVal != null && fiberVal in 0.0..maxVal)) &&
+            (sugarText.isBlank() || (sugarVal != null && sugarVal in 0.0..maxVal)) &&
+            (saltText.isBlank() || (saltVal != null && saltVal in 0.0..maxVal))
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -537,11 +536,14 @@ fun EditFoodDialog(
                                 text = strings.amountLabel,
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                             )
                             OutlinedTextField(
                                 value = amountText,
                                 onValueChange = { onFieldChange("amount", it) },
+                                isError = amountText.isNotBlank() && !isAmountValid,
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 modifier = Modifier.fillMaxWidth()
@@ -555,6 +557,8 @@ fun EditFoodDialog(
                                 text = strings.unitLabel,
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                             )
                             ExposedDropdownMenuBox(
@@ -578,23 +582,27 @@ fun EditFoodDialog(
                                         DropdownMenuItem(
                                             text = { Text(opt.title ?: "") },
                                             onClick = {
+                                                val previousUnit = selectedUnit
                                                 selectedUnit = opt
                                                 unitExpanded = false
                                                 activeEditingField = null
                                                 if (personalMealForm != null) {
-                                                    amountText = formatAmount(personalMealForm!!.suggestedAmount(opt))
-                                                } else if (!hasCustomizedMacros) {
-                                                    val mult = opt.multiplier ?: 1.0
-                                                    val amt = amountText.replace(',', '.').toDoubleOrNull() ?: 1.0
-                                                    val effGrams = amt * mult
-                                                    val scale = if (isCustomFood) effGrams else (effGrams / 100.0)
-                                                    energyText = formatNumber(energyPer100 * scale) ?: ""
-                                                    proteinText = formatNumber(proteinPer100 * scale) ?: ""
-                                                    carbsText = formatNumber(carbsPer100 * scale) ?: ""
-                                                    fatText = formatNumber(fatPer100 * scale) ?: ""
-                                                    fiberText = formatNumber(fiberPer100 * scale) ?: ""
-                                                    sugarText = formatNumber(sugarPer100 * scale) ?: ""
-                                                    saltText = formatNumber(saltPer100 * scale) ?: ""
+                                                    amountText = FoodPortionUtils.formatAmount(personalMealForm!!.suggestedAmount(opt))
+                                                } else {
+                                                    val converted = FoodPortionUtils.convertAmountOnUnitChange(
+                                                        currentAmount = FoodPortionUtils.parseNumberInput(amountText),
+                                                        oldUnit = previousUnit,
+                                                        newUnit = opt
+                                                    )
+                                                    val effectiveAmount = if (converted != null && converted > 0.0) {
+                                                        amountText = FoodPortionUtils.formatAmount(converted)
+                                                        converted
+                                                    } else {
+                                                        FoodPortionUtils.parseNumberInput(amountText) ?: 1.0
+                                                    }
+                                                    if (!hasCustomizedMacros) {
+                                                        recalculateStandardMacros(effectiveAmount, opt.multiplier ?: 1.0)
+                                                    }
                                                 }
                                             }
                                         )
@@ -651,24 +659,25 @@ fun EditFoodDialog(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                         )
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             FilterChip(
                                 selected = targetDate == currentDate,
                                 onClick = { targetDate = currentDate },
-                                label = { Text(strings.dateThisDay, fontSize = 11.sp) }
+                                label = { Text(strings.dateThisDay, fontSize = 11.sp, maxLines = 1, softWrap = false) }
                             )
                             FilterChip(
                                 selected = targetDate == LocalCalendarDay.current.date,
                                 onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date },
-                                label = { Text(strings.dateToday, fontSize = 11.sp) }
+                                label = { Text(strings.dateToday, fontSize = 11.sp, maxLines = 1, softWrap = false) }
                             )
                             FilterChip(
                                 selected = targetDate == LocalCalendarDay.current.date.minusDays(1),
                                 onClick = { targetDate = (context.applicationContext as NutriusApplication).calendar.refresh().date.minusDays(1) },
-                                label = { Text(strings.dateYesterday, fontSize = 11.sp) }
+                                label = { Text(strings.dateYesterday, fontSize = 11.sp, maxLines = 1, softWrap = false) }
                             )
                         }
 
@@ -713,13 +722,16 @@ fun EditFoodDialog(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f, fill = false)
                                 ) {
                                     Text(
                                         text = strings.portionTotal.substringBefore("|").trim(),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = Color.LightGray
+                                        color = Color.LightGray,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     if (hasCustomizedMacros || isCustomFood) {
                                         Surface(
@@ -731,6 +743,8 @@ fun EditFoodDialog(
                                                 fontSize = 10.sp,
                                                 color = MaterialTheme.colorScheme.primary,
                                                 fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false,
                                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                             )
                                         }
@@ -755,44 +769,55 @@ fun EditFoodDialog(
                                 }
                             }
 
-                            // Compact Nutrition Summary Preview
-                            Row(
+                            // Compact Nutrition Summary Preview — wraps cleanly for large / decimal values
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
                                     text = "${energyText.ifBlank { "0" }} ${strings.kcalUnit}",
-                                    fontSize = 15.sp,
+                                    fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Text(
                                         text = "${strings.proteinShort}: ${proteinText.ifBlank { "0" }}g",
                                         fontSize = 12.sp,
-                                        color = Color(0xFF64B5F6)
+                                        color = Color(0xFF64B5F6),
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                     Text(
                                         text = "${strings.carbsShort}: ${carbsText.ifBlank { "0" }}g",
                                         fontSize = 12.sp,
-                                        color = Color(0xFFFFD54F)
+                                        color = Color(0xFFFFD54F),
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                     Text(
                                         text = "${strings.fatShort}: ${fatText.ifBlank { "0" }}g",
                                         fontSize = 12.sp,
-                                        color = Color(0xFFFF8A65)
+                                        color = Color(0xFFFF8A65),
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                     if (fiberText.isNotBlank() && fiberText != "0") {
                                         Text(
                                             text = "${strings.fiberShort}: ${fiberText}g",
                                             fontSize = 12.sp,
-                                            color = Color(0xFF81C784)
+                                            color = Color(0xFF81C784),
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
@@ -809,7 +834,8 @@ fun EditFoodDialog(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Edit,
@@ -821,7 +847,9 @@ fun EditFoodDialog(
                                         text = if (isMacroEditExpanded) strings.collapseNutritionLabel else strings.customizeNutritionLabel,
                                         fontSize = 12.sp,
                                         color = if (isMacroEditExpanded || hasCustomizedMacros) MaterialTheme.colorScheme.primary else Color.Gray,
-                                        fontWeight = FontWeight.Medium
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Icon(
@@ -838,13 +866,14 @@ fun EditFoodDialog(
                                     OutlinedTextField(
                                         value = energyText,
                                         onValueChange = { onFieldChange("energy", it) },
-                                        label = { Text("${strings.energy} (${strings.kcalUnit})") },
+                                        label = { Text("${strings.energy} (${strings.kcalUnit})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        isError = energyText.isNotBlank() && (energyVal == null || energyVal !in 0.0..maxVal),
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
 
-                                    // Protein, Carbs, Fat Row
+                                    // 2-column grid for macros so large / non-round numbers never clip
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -852,7 +881,8 @@ fun EditFoodDialog(
                                         OutlinedTextField(
                                             value = proteinText,
                                             onValueChange = { onFieldChange("protein", it) },
-                                            label = { Text("${strings.proteinShort} (g)") },
+                                            label = { Text("${strings.proteinShort} (g)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            isError = proteinText.isNotBlank() && (proteinVal == null || proteinVal !in 0.0..maxVal),
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                             singleLine = true,
                                             modifier = Modifier.weight(1f)
@@ -860,30 +890,37 @@ fun EditFoodDialog(
                                         OutlinedTextField(
                                             value = carbsText,
                                             onValueChange = { onFieldChange("carbs", it) },
-                                            label = { Text("${strings.carbsShort} (g)") },
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        OutlinedTextField(
-                                            value = fatText,
-                                            onValueChange = { onFieldChange("fat", it) },
-                                            label = { Text("${strings.fatShort} (g)") },
+                                            label = { Text("${strings.carbsShort} (g)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            isError = carbsText.isNotBlank() && (carbsVal == null || carbsVal !in 0.0..maxVal),
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                             singleLine = true,
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
 
-                                    // Fiber
-                                    OutlinedTextField(
-                                        value = fiberText,
-                                        onValueChange = { onFieldChange("fiber", it) },
-                                        label = { Text("${strings.fiberShort} (g)") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = fatText,
+                                            onValueChange = { onFieldChange("fat", it) },
+                                            label = { Text("${strings.fatShort} (g)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            isError = fatText.isNotBlank() && (fatVal == null || fatVal !in 0.0..maxVal),
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedTextField(
+                                            value = fiberText,
+                                            onValueChange = { onFieldChange("fiber", it) },
+                                            label = { Text("${strings.fiberShort} (g)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            isError = fiberText.isNotBlank() && (fiberVal == null || fiberVal !in 0.0..maxVal),
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
 
                                     // More details expander (Sugar, Salt)
                                     Row(
@@ -915,7 +952,8 @@ fun EditFoodDialog(
                                             OutlinedTextField(
                                                 value = sugarText,
                                                 onValueChange = { onFieldChange("sugar", it) },
-                                                label = { Text("${strings.sugar} (g)") },
+                                                label = { Text("${strings.sugar} (g)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                isError = sugarText.isNotBlank() && (sugarVal == null || sugarVal !in 0.0..maxVal),
                                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                                 singleLine = true,
                                                 modifier = Modifier.weight(1f)
@@ -923,7 +961,8 @@ fun EditFoodDialog(
                                             OutlinedTextField(
                                                 value = saltText,
                                                 onValueChange = { onFieldChange("salt", it) },
-                                                label = { Text("${strings.salt} (g)") },
+                                                label = { Text("${strings.salt} (g)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                isError = saltText.isNotBlank() && (saltVal == null || saltVal !in 0.0..maxVal),
                                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                                 singleLine = true,
                                                 modifier = Modifier.weight(1f)
@@ -940,8 +979,8 @@ fun EditFoodDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val finalAmount = amountText.replace(",", ".").toDoubleOrNull()
-                    if (finalAmount == null || finalAmount <= 0.0) {
+                    val finalAmount = FoodPortionUtils.parseNumberInput(amountText)
+                    if (finalAmount == null || finalAmount <= 0.0 || finalAmount > maxVal) {
                         errorMsg = strings.invalidAmountError
                         return@Button
                     }
@@ -950,6 +989,10 @@ fun EditFoodDialog(
                         return@Button
                     }
                     val shouldSaveAsCustom = isCustomFood || hasCustomizedMacros
+                    if (shouldSaveAsCustom && !areMacrosValid) {
+                        errorMsg = strings.invalidAmountError
+                        return@Button
+                    }
                     if (!isCustomFood && !hasCustomizedMacros && personalMealForm == null && productGuid.isBlank()) {
                         errorMsg = strings.idNotFoundError
                         return@Button
@@ -959,16 +1002,12 @@ fun EditFoodDialog(
                     errorMsg = null
 
                     coroutineScope.launch {
-                        val unitGuid = selectedUnit?.id ?: "0000000000000001"
+                        val unitGuid = selectedUnit?.id ?: FoodPortionUtils.DEFAULT_GRAM_UNIT_GUID
                         val unitMult = selectedUnit?.multiplier ?: 1.0
                         val unitTitle = selectedUnit?.title ?: "1 g"
                         val formattedDate = targetDate.format(formatter)
 
-                        val amountFormatted = if (finalAmount == finalAmount.toInt().toDouble()) {
-                            finalAmount.toInt().toString()
-                        } else {
-                            String.format(Locale.US, "%.2f", finalAmount).trimEnd('0').trimEnd('.')
-                        }
+                        val amountFormatted = FoodPortionUtils.formatAmount(finalAmount)
 
                         val displayUnit = if (unitTitle.equals("1 g", ignoreCase = true)) {
                             "$amountFormatted g"
@@ -983,13 +1022,13 @@ fun EditFoodDialog(
                         val optimisticFood = food.copy(
                             title = title,
                             unit = displayUnit,
-                            energy = if (energyText.isNotBlank()) "${energyText.replace(',', '.')} kcal" else food.energy,
-                            protein = if (proteinText.isNotBlank()) "${proteinText.replace(',', '.')} g" else food.protein,
-                            carbohydrate = if (carbsText.isNotBlank()) "${carbsText.replace(',', '.')} g" else food.carbohydrate,
-                            fat = if (fatText.isNotBlank()) "${fatText.replace(',', '.')} g" else food.fat,
-                            fiber = if (fiberText.isNotBlank()) "${fiberText.replace(',', '.')} g" else food.fiber,
-                            sugar = if (sugarText.isNotBlank()) "${sugarText.replace(',', '.')} g" else food.sugar,
-                            salt = if (saltText.isNotBlank()) "${saltText.replace(',', '.')} g" else food.salt
+                            energy = if (energyText.isNotBlank()) "${FoodPortionUtils.formatNonNegative(energyVal) ?: "0"} kcal" else food.energy,
+                            protein = if (proteinText.isNotBlank()) "${FoodPortionUtils.formatNonNegative(proteinVal) ?: "0"} g" else food.protein,
+                            carbohydrate = if (carbsText.isNotBlank()) "${FoodPortionUtils.formatNonNegative(carbsVal) ?: "0"} g" else food.carbohydrate,
+                            fat = if (fatText.isNotBlank()) "${FoodPortionUtils.formatNonNegative(fatVal) ?: "0"} g" else food.fat,
+                            fiber = if (fiberText.isNotBlank()) "${FoodPortionUtils.formatNonNegative(fiberVal) ?: "0"} g" else food.fiber,
+                            sugar = if (sugarText.isNotBlank()) "${FoodPortionUtils.formatNonNegative(sugarVal) ?: "0"} g" else food.sugar,
+                            salt = if (saltText.isNotBlank()) "${FoodPortionUtils.formatNonNegative(saltVal) ?: "0"} g" else food.salt
                         )
 
                         if (personalMealForm != null && currentMealPortion != null && !hasCustomizedMacros) {
@@ -1022,23 +1061,27 @@ fun EditFoodDialog(
                         }
 
                         if (shouldSaveAsCustom) {
-                            val scale = finalAmount * (selectedUnit?.multiplier ?: 1.0)
-                            val waterScale = if (isCustomFood) scale else (scale / 100.0)
+                            val waterRatio = if (isCustomFood) {
+                                finalAmount / initialCustomAmount
+                            } else {
+                                val currentGrams = finalAmount * unitMult
+                                if (initialPortionGrams > 0.0) currentGrams / initialPortionGrams else 1.0
+                            }
                             val customRequest = AddCustomFoodRequest(
                                 guid = "0",
                                 title = title,
                                 diaryTimeGuid = selectedTimeGuid,
                                 date = formattedDate,
-                                energy = formatDouble(energyText.replace(',', '.').toDoubleOrNull()) ?: "0",
+                                energy = FoodPortionUtils.formatNonNegative(energyVal) ?: "0",
                                 energyUnit = "kcal",
                                 detailValues = true,
-                                protein = formatDouble(proteinText.replace(',', '.').toDoubleOrNull()) ?: "0",
-                                carbohydrate = formatDouble(carbsText.replace(',', '.').toDoubleOrNull()) ?: "0",
-                                fat = formatDouble(fatText.replace(',', '.').toDoubleOrNull()) ?: "0",
-                                fiber = formatDouble(fiberText.replace(',', '.').toDoubleOrNull()),
-                                sugar = formatDouble(sugarText.replace(',', '.').toDoubleOrNull()),
-                                salt = formatDouble(saltText.replace(',', '.').toDoubleOrNull()),
-                                water = formatDouble(NutrientParser.parseNutrient(food.water) * waterScale)
+                                protein = FoodPortionUtils.formatNonNegative(proteinVal) ?: "0",
+                                carbohydrate = FoodPortionUtils.formatNonNegative(carbsVal) ?: "0",
+                                fat = FoodPortionUtils.formatNonNegative(fatVal) ?: "0",
+                                fiber = FoodPortionUtils.formatOptionalPositive(fiberVal),
+                                sugar = FoodPortionUtils.formatOptionalPositive(sugarVal),
+                                salt = FoodPortionUtils.formatOptionalPositive(saltVal),
+                                water = FoodPortionUtils.formatOptionalPositive(initWater * waterRatio)
                             )
                             if (isClone) {
                                 viewModel.addCustomFood(customRequest) { success ->
@@ -1100,7 +1143,7 @@ fun EditFoodDialog(
                         }
                     }
                 },
-                enabled = !isLoadingOptions && !isSubmitting && amountText.isNotBlank() && (personalMealForm == null || currentMealPortion != null),
+                enabled = !isLoadingOptions && !isSubmitting && isAmountValid && areMacrosValid && (personalMealForm == null || currentMealPortion != null),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isClone) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
                     contentColor = if (isClone) Color.White else Color.Black

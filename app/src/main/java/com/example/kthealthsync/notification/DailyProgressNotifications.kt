@@ -29,11 +29,11 @@ import kotlinx.coroutines.withContext
 class DailyProgressNotifications(
     private val context: Context,
     private val calendar: CalendarDayClock,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val prefs: PreferencesManager = PreferencesManager(context),
+    private val repository: KalorickeRepository = KalorickeRepository(prefs = prefs)
 ) {
     private data class Progress(val date: LocalDate, val summary: DailySummary?, val failed: Boolean = false)
-    private val prefs = PreferencesManager(context)
-    private val repository = KalorickeRepository(prefs = prefs)
     private val progress = MutableStateFlow<Progress?>(null)
     // Main-thread generation prevents an older fetch overwriting a newer optimistic update.
     private var generation = 0L

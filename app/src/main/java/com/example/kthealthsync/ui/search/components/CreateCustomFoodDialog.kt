@@ -19,29 +19,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.kthealthsync.AddCustomFoodRequest
 import com.example.kthealthsync.domain.model.AddedFoodInfo
 import com.example.kthealthsync.domain.model.LocalAppStrings
+import com.example.kthealthsync.domain.util.FoodPortionUtils
 import com.example.kthealthsync.domain.util.MealTimeUtils
 import com.example.kthealthsync.ui.search.SearchViewModel
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.round
 import kotlinx.coroutines.launch
-
-private fun formatNumber(value: Double?): String? {
-    if (value == null) return null
-    if (abs(value - round(value)) < 1e-4) {
-        return round(value).toInt().toString()
-    }
-    val rounded = round(value * 100.0) / 100.0
-    if (abs(rounded - round(rounded)) < 1e-4) {
-        return round(rounded).toInt().toString()
-    }
-    return String.format(Locale.US, "%.2f", rounded).trimEnd('0').trimEnd('.')
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,14 +80,14 @@ fun CreateCustomFoodDialog(
 
     fun captureBaseline(field: String) {
         activeEditingField = field
-        baseEnergy = energyText.replace(',', '.').trim().toDoubleOrNull()
-        baseProtein = proteinText.replace(',', '.').trim().toDoubleOrNull()
-        baseCarbs = carbsText.replace(',', '.').trim().toDoubleOrNull()
-        baseFat = fatText.replace(',', '.').trim().toDoubleOrNull()
-        baseFiber = fiberText.replace(',', '.').trim().toDoubleOrNull()
-        baseSugar = sugarText.replace(',', '.').trim().toDoubleOrNull()
-        baseSatFat = satFatText.replace(',', '.').trim().toDoubleOrNull()
-        baseSalt = saltText.replace(',', '.').trim().toDoubleOrNull()
+        baseEnergy = FoodPortionUtils.parseNumberInput(energyText)
+        baseProtein = FoodPortionUtils.parseNumberInput(proteinText)
+        baseCarbs = FoodPortionUtils.parseNumberInput(carbsText)
+        baseFat = FoodPortionUtils.parseNumberInput(fatText)
+        baseFiber = FoodPortionUtils.parseNumberInput(fiberText)
+        baseSugar = FoodPortionUtils.parseNumberInput(sugarText)
+        baseSatFat = FoodPortionUtils.parseNumberInput(satFatText)
+        baseSalt = FoodPortionUtils.parseNumberInput(saltText)
     }
 
     fun onMacroFieldChange(field: String, newText: String) {
@@ -133,7 +120,7 @@ fun CreateCustomFoodDialog(
             "salt" -> saltText = newText
         }
 
-        val newNum = newText.replace(',', '.').trim().toDoubleOrNull()
+        val newNum = FoodPortionUtils.parseNumberInput(newText)
         val baseNum = when (field) {
             "energy" -> baseEnergy
             "protein" -> baseProtein
@@ -148,36 +135,37 @@ fun CreateCustomFoodDialog(
 
         if (newNum != null && newNum >= 0.0 && baseNum != null && baseNum > 0.0) {
             val ratio = newNum / baseNum
-            if (field != "energy") baseEnergy?.let { energyText = formatNumber(it * ratio) ?: "" }
-            if (field != "protein") baseProtein?.let { proteinText = formatNumber(it * ratio) ?: "" }
-            if (field != "carbs") baseCarbs?.let { carbsText = formatNumber(it * ratio) ?: "" }
-            if (field != "fat") baseFat?.let { fatText = formatNumber(it * ratio) ?: "" }
-            if (field != "fiber") baseFiber?.let { fiberText = formatNumber(it * ratio) ?: "" }
-            if (field != "sugar") baseSugar?.let { sugarText = formatNumber(it * ratio) ?: "" }
-            if (field != "satFat") baseSatFat?.let { satFatText = formatNumber(it * ratio) ?: "" }
-            if (field != "salt") baseSalt?.let { saltText = formatNumber(it * ratio) ?: "" }
+            if (field != "energy") baseEnergy?.let { energyText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "protein") baseProtein?.let { proteinText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "carbs") baseCarbs?.let { carbsText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "fat") baseFat?.let { fatText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "fiber") baseFiber?.let { fiberText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "sugar") baseSugar?.let { sugarText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "satFat") baseSatFat?.let { satFatText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
+            if (field != "salt") baseSalt?.let { saltText = FoodPortionUtils.formatNonNegative(it * ratio) ?: "" }
         }
     }
 
-    val energyVal = energyText.replace(',', '.').trim().toDoubleOrNull()
-    val proteinVal = proteinText.replace(',', '.').trim().toDoubleOrNull()
-    val carbsVal = carbsText.replace(',', '.').trim().toDoubleOrNull()
-    val fatVal = fatText.replace(',', '.').trim().toDoubleOrNull()
+    val energyVal = FoodPortionUtils.parseNumberInput(energyText)
+    val proteinVal = FoodPortionUtils.parseNumberInput(proteinText)
+    val carbsVal = FoodPortionUtils.parseNumberInput(carbsText)
+    val fatVal = FoodPortionUtils.parseNumberInput(fatText)
 
-    val fiberVal = fiberText.replace(',', '.').trim().toDoubleOrNull()
-    val sugarVal = sugarText.replace(',', '.').trim().toDoubleOrNull()
-    val satFatVal = satFatText.replace(',', '.').trim().toDoubleOrNull()
-    val saltVal = saltText.replace(',', '.').trim().toDoubleOrNull()
+    val fiberVal = FoodPortionUtils.parseNumberInput(fiberText)
+    val sugarVal = FoodPortionUtils.parseNumberInput(sugarText)
+    val satFatVal = FoodPortionUtils.parseNumberInput(satFatText)
+    val saltVal = FoodPortionUtils.parseNumberInput(saltText)
 
+    val maxVal = FoodPortionUtils.MAX_REASONABLE_AMOUNT
     val isFormValid = title.isNotBlank() &&
-            energyVal != null && energyVal >= 0.0 &&
-            proteinVal != null && proteinVal >= 0.0 &&
-            carbsVal != null && carbsVal >= 0.0 &&
-            fatVal != null && fatVal >= 0.0 &&
-            (fiberText.isBlank() || (fiberVal != null && fiberVal >= 0.0)) &&
-            (sugarText.isBlank() || (sugarVal != null && sugarVal >= 0.0)) &&
-            (satFatText.isBlank() || (satFatVal != null && satFatVal >= 0.0)) &&
-            (saltText.isBlank() || (saltVal != null && saltVal >= 0.0))
+            energyVal != null && energyVal in 0.0..maxVal &&
+            proteinVal != null && proteinVal in 0.0..maxVal &&
+            carbsVal != null && carbsVal in 0.0..maxVal &&
+            fatVal != null && fatVal in 0.0..maxVal &&
+            (fiberText.isBlank() || (fiberVal != null && fiberVal in 0.0..maxVal)) &&
+            (sugarText.isBlank() || (sugarVal != null && sugarVal in 0.0..maxVal)) &&
+            (satFatText.isBlank() || (satFatVal != null && satFatVal in 0.0..maxVal)) &&
+            (saltText.isBlank() || (saltVal != null && saltVal in 0.0..maxVal))
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
@@ -190,7 +178,7 @@ fun CreateCustomFoodDialog(
                     modifier = Modifier.size(24.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(strings.createCustomFood, fontSize = 20.sp)
+                Text(strings.createCustomFood, fontSize = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         },
         text = {
@@ -226,7 +214,7 @@ fun CreateCustomFoodDialog(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(strings.customFoodAiPromptLabel)
+                                    Text(strings.customFoodAiPromptLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             },
                             placeholder = { Text(strings.customFoodAiPromptHint, fontSize = 12.sp) },
@@ -247,24 +235,24 @@ fun CreateCustomFoodDialog(
                                                         val parsed = viewModel.parseCustomFoodWithNano(aiPrompt)
                                                         if (parsed != null) {
                                                             parsed.title?.let { if (it.isNotBlank()) title = it }
-                                                            parsed.energy?.let { energyText = formatNumber(it) ?: "" }
-                                                            parsed.protein?.let { proteinText = formatNumber(it) ?: "" }
-                                                            parsed.carbs?.let { carbsText = formatNumber(it) ?: "" }
-                                                            parsed.fat?.let { fatText = formatNumber(it) ?: "" }
+                                                            parsed.energy?.let { energyText = FoodPortionUtils.formatNonNegative(it) ?: "" }
+                                                            parsed.protein?.let { proteinText = FoodPortionUtils.formatNonNegative(it) ?: "" }
+                                                            parsed.carbs?.let { carbsText = FoodPortionUtils.formatNonNegative(it) ?: "" }
+                                                            parsed.fat?.let { fatText = FoodPortionUtils.formatNonNegative(it) ?: "" }
                                                             if (parsed.fiber != null) {
-                                                                fiberText = formatNumber(parsed.fiber) ?: ""
+                                                                fiberText = FoodPortionUtils.formatNonNegative(parsed.fiber) ?: ""
                                                                 showMoreDetails = true
                                                             }
                                                             if (parsed.sugar != null) {
-                                                                sugarText = formatNumber(parsed.sugar) ?: ""
+                                                                sugarText = FoodPortionUtils.formatNonNegative(parsed.sugar) ?: ""
                                                                 showMoreDetails = true
                                                             }
                                                             if (parsed.satFat != null) {
-                                                                satFatText = formatNumber(parsed.satFat) ?: ""
+                                                                satFatText = FoodPortionUtils.formatNonNegative(parsed.satFat) ?: ""
                                                                 showMoreDetails = true
                                                             }
                                                             if (parsed.salt != null) {
-                                                                saltText = formatNumber(parsed.salt) ?: ""
+                                                                saltText = FoodPortionUtils.formatNonNegative(parsed.salt) ?: ""
                                                                 showMoreDetails = true
                                                             }
                                                             activeEditingField = null
@@ -307,7 +295,7 @@ fun CreateCustomFoodDialog(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text(strings.customFoodTitle) },
+                    label = { Text(strings.customFoodTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -378,33 +366,40 @@ fun CreateCustomFoodDialog(
                     }
                 }
 
-                // Energy (kcal)
-                OutlinedTextField(
-                    value = energyText,
-                    onValueChange = { onMacroFieldChange("energy", it) },
-                    label = { Text("${strings.energy} (${strings.kcalUnit}) *") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // 3 Macros in a Row: Protein, Carbs, Fat
+                // 2-column grid so large & non-round numbers never clip
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
-                        value = proteinText,
-                        onValueChange = { onMacroFieldChange("protein", it) },
-                        label = { Text("${strings.proteinShort} (g) *") },
+                        value = energyText,
+                        onValueChange = { onMacroFieldChange("energy", it) },
+                        label = { Text("${strings.energy} (${strings.kcalUnit}) *", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        isError = energyText.isNotBlank() && (energyVal == null || energyVal !in 0.0..maxVal),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
+                        value = proteinText,
+                        onValueChange = { onMacroFieldChange("protein", it) },
+                        label = { Text("${strings.proteinShort} (g) *", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        isError = proteinText.isNotBlank() && (proteinVal == null || proteinVal !in 0.0..maxVal),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
                         value = carbsText,
                         onValueChange = { onMacroFieldChange("carbs", it) },
-                        label = { Text("${strings.carbsShort} (g) *") },
+                        label = { Text("${strings.carbsShort} (g) *", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        isError = carbsText.isNotBlank() && (carbsVal == null || carbsVal !in 0.0..maxVal),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -412,7 +407,8 @@ fun CreateCustomFoodDialog(
                     OutlinedTextField(
                         value = fatText,
                         onValueChange = { onMacroFieldChange("fat", it) },
-                        label = { Text("${strings.fatShort} (g) *") },
+                        label = { Text("${strings.fatShort} (g) *", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        isError = fatText.isNotBlank() && (fatVal == null || fatVal !in 0.0..maxVal),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -452,7 +448,8 @@ fun CreateCustomFoodDialog(
                             OutlinedTextField(
                                 value = fiberText,
                                 onValueChange = { onMacroFieldChange("fiber", it) },
-                                label = { Text("${strings.fiberShort} (g)") },
+                                label = { Text("${strings.fiberShort} (g)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                isError = fiberText.isNotBlank() && (fiberVal == null || fiberVal !in 0.0..maxVal),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
@@ -460,7 +457,8 @@ fun CreateCustomFoodDialog(
                             OutlinedTextField(
                                 value = sugarText,
                                 onValueChange = { onMacroFieldChange("sugar", it) },
-                                label = { Text("${strings.sugar} (g)") },
+                                label = { Text("${strings.sugar} (g)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                isError = sugarText.isNotBlank() && (sugarVal == null || sugarVal !in 0.0..maxVal),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
@@ -474,7 +472,8 @@ fun CreateCustomFoodDialog(
                             OutlinedTextField(
                                 value = satFatText,
                                 onValueChange = { onMacroFieldChange("satFat", it) },
-                                label = { Text("${strings.saturatedFatShort} (g)") },
+                                label = { Text("${strings.saturatedFatShort} (g)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                isError = satFatText.isNotBlank() && (satFatVal == null || satFatVal !in 0.0..maxVal),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
@@ -482,7 +481,8 @@ fun CreateCustomFoodDialog(
                             OutlinedTextField(
                                 value = saltText,
                                 onValueChange = { onMacroFieldChange("salt", it) },
-                                label = { Text("${strings.salt} (g)") },
+                                label = { Text("${strings.salt} (g)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                isError = saltText.isNotBlank() && (saltVal == null || saltVal !in 0.0..maxVal),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
@@ -514,19 +514,19 @@ fun CreateCustomFoodDialog(
                                 title = title.trim(),
                                 diaryTimeGuid = selectedTimeGuid,
                                 date = date,
-                                energy = formatNumber(energyVal) ?: "0",
+                                energy = FoodPortionUtils.formatNonNegative(energyVal) ?: "0",
                                 energyUnit = "kcal",
                                 detailValues = true,
-                                protein = formatNumber(proteinVal) ?: "0",
-                                carbohydrate = formatNumber(carbsVal) ?: "0",
-                                fat = formatNumber(fatVal) ?: "0",
-                                fiber = formatNumber(fiberVal),
-                                sugar = formatNumber(sugarVal),
-                                saturatedFattyAcid = formatNumber(satFatVal),
-                                salt = formatNumber(saltVal)
+                                protein = FoodPortionUtils.formatNonNegative(proteinVal) ?: "0",
+                                carbohydrate = FoodPortionUtils.formatNonNegative(carbsVal) ?: "0",
+                                fat = FoodPortionUtils.formatNonNegative(fatVal) ?: "0",
+                                fiber = FoodPortionUtils.formatOptionalPositive(fiberVal),
+                                sugar = FoodPortionUtils.formatOptionalPositive(sugarVal),
+                                saturatedFattyAcid = FoodPortionUtils.formatOptionalPositive(satFatVal),
+                                salt = FoodPortionUtils.formatOptionalPositive(saltVal)
                             )
                             val response = viewModel.addCustomFood(request)
-                            if (response.code == 0) {
+                            if (response.code == 0 || response.code == null) {
                                 val addedInfo = AddedFoodInfo(
                                     title = title.trim(),
                                     kcal = energyVal ?: 0.0,

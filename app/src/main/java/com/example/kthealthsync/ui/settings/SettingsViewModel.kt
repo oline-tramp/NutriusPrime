@@ -3,13 +3,19 @@ package com.example.kthealthsync.ui.settings
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.kthealthsync.DebugLogger
+import com.example.kthealthsync.NutriusApplication
 import com.example.kthealthsync.PreferencesManager
 import com.example.kthealthsync.SyncWorker
 import com.example.kthealthsync.domain.model.NutrientGoals
+import com.example.kthealthsync.domain.util.DailyNotificationHelper
+import com.example.kthealthsync.notification.DayRolloverReceiver
+import com.example.kthealthsync.wear.WearSyncManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,8 +29,10 @@ import java.util.concurrent.TimeUnit
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val prefs = PreferencesManager(application)
-    private val repository = com.example.kthealthsync.data.repository.KalorickeRepository(prefs = prefs)
+    private val app = application as? NutriusApplication
+    private val prefs = app?.preferencesManager ?: PreferencesManager(application)
+    private val repository = app?.repository ?: com.example.kthealthsync.data.repository.KalorickeRepository(prefs = prefs)
+    private val wearSyncManager = app?.wearSyncManager ?: WearSyncManager(application, prefs)
     private val workManager = WorkManager.getInstance(application)
 
     val cookie: StateFlow<String> = prefs.cookieFlow.stateIn(
@@ -61,7 +69,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             prefs.setDailyNotificationEnabled(enabled)
             if (!enabled) {
-                com.example.kthealthsync.domain.util.DailyNotificationHelper.cancelNotification(getApplication())
+                DailyNotificationHelper.cancelNotification(getApplication())
             }
         }
     }
@@ -81,6 +89,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun updateAppLanguage(language: com.example.kthealthsync.domain.model.AppLanguage) {
         viewModelScope.launch {
             prefs.saveAppLanguage(language)
+            wearSyncManager.syncLanguageToWatch()
         }
     }
 
@@ -122,6 +131,20 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun logout(onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            prefs.clearAuth()
+            prefs.setAutoSync(false)
+            repository.clearAllCaches()
+            workManager.cancelUniqueWork("KTSyncWorker")
+            DailyNotificationHelper.cancelNotification(getApplication())
+            DayRolloverReceiver.cancel(getApplication())
+            wearSyncManager.clearWatchAuth()
+            DebugLogger.addActionLog("User logged out and local auth cleared")
+            onComplete()
+        }
+    }
+
     private fun scheduleWorker(enabled: Boolean, hour: Int, minute: Int) {
         if (!enabled) {
             workManager.cancelUniqueWork("KTSyncWorker")
@@ -135,8 +158,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         if (!now.isBefore(targetTime)) targetTime = targetTime.plusDays(1)
         val initialDelay = Duration.between(now, targetTime).toMillis()
 
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+
         val syncWork = PeriodicWorkRequestBuilder<SyncWorker>(24, TimeUnit.HOURS)
             .setInitialDelay(initialDelay, TimeUnit.MILLISECONDS)
+            .setConstraints(constraints)
             .build()
         workManager.enqueueUniquePeriodicWork("KTSyncWorker", ExistingPeriodicWorkPolicy.UPDATE, syncWork)
     }

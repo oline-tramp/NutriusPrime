@@ -25,8 +25,9 @@ import kotlinx.coroutines.launch
 
 class SearchViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val prefs = PreferencesManager(application)
-    private val repository = KalorickeRepository(prefs = prefs)
+    private val app = application as? NutriusApplication
+    private val prefs = app?.preferencesManager ?: PreferencesManager(application)
+    private val repository = app?.repository ?: KalorickeRepository(prefs = prefs)
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
@@ -143,7 +144,9 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                 val cookie = prefs.cookieFlow.first()
                 if (cookie.isNotBlank() && combined.isNotEmpty()) {
                     try {
-                        com.example.kthealthsync.wear.WearSyncManager(getApplication()).syncDataToWatch(cookie, combined)
+                        val wearSync = (getApplication<Application>() as? com.example.kthealthsync.NutriusApplication)?.wearSyncManager
+                            ?: com.example.kthealthsync.wear.WearSyncManager(getApplication(), prefs)
+                        wearSync.syncDataToWatch(cookie, combined)
                     } catch (_: Exception) {}
                 }
 

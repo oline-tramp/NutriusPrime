@@ -28,7 +28,7 @@ object DailyNotificationHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
-        createNotificationChannel(context)
+        createNotificationChannel(context, language)
         val strings = com.example.kthealthsync.domain.model.getAppStrings(language)
         val message = when (language) {
             AppLanguage.RU -> if (failed) "Данные за сегодня недоступны" else "Обновляем прогресс за сегодня…"
@@ -53,7 +53,7 @@ object DailyNotificationHelper {
         context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
     }
 
-    fun createNotificationChannel(context: Context) {
+    fun createNotificationChannel(context: Context, language: AppLanguage = AppLanguage.RU) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             try {
@@ -61,8 +61,16 @@ object DailyNotificationHelper {
             } catch (_: Exception) {
             }
 
-            val name = "Дневной прогресс"
-            val descriptionText = "Закреплённое уведомление с прогрессом калорий и БЖУ"
+            val name = when (language) {
+                AppLanguage.EN -> "Daily Progress"
+                AppLanguage.CS -> "Denní přehled"
+                else -> "Дневной прогресс"
+            }
+            val descriptionText = when (language) {
+                AppLanguage.EN -> "Pinned notification with daily calories and macros progress"
+                AppLanguage.CS -> "Připnuté oznámení s denním přehledem kalorií a maker"
+                else -> "Закреплённое уведомление с прогрессом калорий и БЖУ"
+            }
             val importance = NotificationManager.IMPORTANCE_DEFAULT
             val channel = NotificationChannel(CHANNEL_ID, name, importance).apply {
                 description = descriptionText
@@ -86,7 +94,7 @@ object DailyNotificationHelper {
             if (!permissionGranted) return
         }
 
-        createNotificationChannel(context)
+        createNotificationChannel(context, language)
 
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -161,8 +169,15 @@ object DailyNotificationHelper {
             else -> "🍞 Углеводы"
         }
 
-        val gUnit = if (language == AppLanguage.EN) "g" else "г"
-        val lUnit = if (language == AppLanguage.EN) "L" else "л"
+        val gUnit = when (language) {
+            AppLanguage.EN, AppLanguage.CS -> "g"
+            else -> "г"
+        }
+        val lUnit = when (language) {
+            AppLanguage.EN -> "L"
+            AppLanguage.CS -> "l"
+            else -> "л"
+        }
 
         // PendingIntents
         val mainIntent = Intent(context, MainActivity::class.java).apply {

@@ -6,6 +6,8 @@ import com.example.kthealthsync.domain.model.DiaryEditResult
 import com.example.kthealthsync.domain.model.FoodCategory
 import com.example.kthealthsync.domain.model.NutrientGoals
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import okhttp3.Headers
@@ -30,13 +32,122 @@ class KalorickeRepositoryTest {
             assertTrue((args[2] as String).contains("CookieLocaleResolver.LOCALE=cs"))
             assertFalse((args[2] as String).contains("LOCALE=ru"))
             assertEquals("cs", args[5])
-            emptyList<AutocompleteResponseItem>()
+            retrofit2.Response.success(
+                emptyList<AutocompleteResponseItem>(),
+                Headers.headersOf("Set-Cookie", "org.springframework.web.servlet.i18n.CookieLocaleResolver.LOCALE=cs; Path=/")
+            )
         }
         for (page in 0..1) repo.searchFood("okurka salatova", emptyList(), page, com.example.kthealthsync.domain.model.AppLanguage.CS)
         assertEquals(original, prefs.cookieFlow.value)
+        assertEquals(listOf("searchFood", "searchFood"), calls)
+    }
+
+    @Test fun frequentFoodstuffRefreshesSessionWhenAnonymousJsessionCookieIsIssued() = runTest {
+        prefs.saveCookie("JSESSIONID=expired")
+        prefs.emailFlow.value = "test@example.test"
+        prefs.passwordHashFlow.value = "test-hash"
+        val anonymous = listOf(AutocompleteResponseItem("anon", "voda kohoutková", "voda-kohoutkova", "ml", true, "0", false, false, "foodstuff"))
+        val personal = listOf(AutocompleteResponseItem("fav1", "Carnitine tabs 1000mg GymBeam", "carnitine", "g", false, "0", true, false, "foodstuff"))
+        var fetches = 0
+        val repo = repository { method, args ->
+            when (method) {
+                "getFrequentFoodstuff" -> {
+                    if (++fetches == 1) {
+                        assertEquals("JSESSIONID=expired", args[2])
+                        retrofit2.Response.success(
+                            anonymous,
+                            Headers.headersOf(
+                                "Set-Cookie", "org.springframework.web.servlet.i18n.CookieLocaleResolver.LOCALE=cs; Path=/",
+                                "Set-Cookie", "JSESSIONID=anon-new; Path=/; Secure; HttpOnly"
+                            )
+                        )
+                    } else {
+                        assertEquals("JSESSIONID=fresh", args[2])
+                        retrofit2.Response.success(
+                            personal,
+                            Headers.headersOf("Set-Cookie", "org.springframework.web.servlet.i18n.CookieLocaleResolver.LOCALE=cs; Path=/")
+                        )
+                    }
+                }
+                "login" -> retrofit2.Response.success(
+                    LoginResponse(0, null),
+                    Headers.headersOf("Set-Cookie", "JSESSIONID=fresh; Path=/")
+                )
+                else -> error(method)
+            }
+        }
+
+        val items = repo.getFrequentFoodstuff(page = 0, limit = 15)
+        assertEquals(listOf("Carnitine tabs 1000mg GymBeam"), items.map { it.title })
+        assertEquals("JSESSIONID=fresh", prefs.cookieFlow.value)
+        assertEquals(listOf("getFrequentFoodstuff", "login", "getFrequentFoodstuff"), calls)
+    }
+
+    @Test fun favoriteFoodstuffRefreshesSessionWhenAnonymousJsessionCookieIsIssued() = runTest {
+        prefs.saveCookie("JSESSIONID=expired")
+        prefs.emailFlow.value = "test@example.test"
+        prefs.passwordHashFlow.value = "test-hash"
+        val personal = listOf(AutocompleteResponseItem("fav1", "voda čistá", "voda-cista", "ml", true, "0", true, false, "foodstuff"))
+        var fetches = 0
+        val repo = repository { method, args ->
+            when (method) {
+                "getFavoriteFoodstuff" -> {
+                    if (++fetches == 1) {
+                        retrofit2.Response.success(
+                            emptyList<AutocompleteResponseItem>(),
+                            Headers.headersOf("Set-Cookie", "JSESSIONID=anon-new; Path=/; Secure; HttpOnly")
+                        )
+                    } else {
+                        assertEquals("JSESSIONID=fresh", args[2])
+                        retrofit2.Response.success(personal)
+                    }
+                }
+                "login" -> retrofit2.Response.success(
+                    LoginResponse(0, null),
+                    Headers.headersOf("Set-Cookie", "JSESSIONID=fresh; Path=/")
+                )
+                else -> error(method)
+            }
+        }
+
+        val items = repo.getFavoriteFoodstuff(page = 0, limit = 15)
+        assertEquals(listOf("voda čistá"), items.map { it.title })
+        assertEquals(listOf("getFavoriteFoodstuff", "login", "getFavoriteFoodstuff"), calls)
+    }
+
+    @Test fun searchFoodRefreshesSessionWhenAnonymousJsessionCookieIsIssued() = runTest {
+        prefs.saveCookie("JSESSIONID=expired")
+        prefs.emailFlow.value = "test@example.test"
+        prefs.passwordHashFlow.value = "test-hash"
+        val personal = listOf(AutocompleteResponseItem("m1", "My Meal", null, "g", false, "200", true, false, "meal"))
+        var searches = 0
+        val repo = repository { method, args ->
+            when (method) {
+                "searchFood" -> {
+                    if (++searches == 1) {
+                        retrofit2.Response.success(
+                            emptyList<AutocompleteResponseItem>(),
+                            Headers.headersOf("Set-Cookie", "JSESSIONID=anon-new; Path=/; Secure; HttpOnly")
+                        )
+                    } else {
+                        assertTrue((args[2] as String).contains("JSESSIONID=fresh"))
+                        retrofit2.Response.success(personal)
+                    }
+                }
+                "login" -> retrofit2.Response.success(
+                    LoginResponse(0, null),
+                    Headers.headersOf("Set-Cookie", "JSESSIONID=fresh; Path=/")
+                )
+                else -> error(method)
+            }
+        }
+
+        val items = repo.searchFood("meal", emptyList(), page = 0, language = com.example.kthealthsync.domain.model.AppLanguage.CS)
+        assertEquals(listOf("My Meal"), items.map { it.title })
+        assertEquals(listOf("searchFood", "login", "searchFood"), calls)
     }
     private val prefs = MemoryPreferences()
-    private val calls = mutableListOf<String>()
+    private val calls = java.util.Collections.synchronizedList(mutableListOf<String>())
     private val request = AddFoodRequest("food", "Food", "food", "10.09.2026", "100", "3")
 
     private fun repository(handler: (String, Array<out Any?>) -> Any?): KalorickeRepository {
@@ -88,6 +199,23 @@ class KalorickeRepositoryTest {
         }
         assertEquals(DiaryEditResult.SUCCESS, repo.editFoodEntry("old-id", request, currentMealTimeId = "1", currentDate = "10.09.2026"))
         assertEquals(listOf("editFoodstuffUnit", "moveFoodstuffDiary"), calls)
+    }
+
+    @Test fun failedMoveAfterInPlaceEditFallsBackToAddAndDelete() = runTest {
+        val repo = repository { method, args ->
+            when (method) {
+                "editFoodstuffUnit" -> DiaryActionResponse(0, null)
+                "moveFoodstuffDiary" -> DiaryActionResponse(5, "Move failed")
+                "addFoodstuff" -> AddFoodResponse(0, null)
+                "deleteFoodstuffDiary" -> {
+                    assertEquals("old-id", args[0])
+                    DiaryActionResponse(0, null)
+                }
+                else -> error(method)
+            }
+        }
+        assertEquals(DiaryEditResult.SUCCESS, repo.editFoodEntry("old-id", request, currentMealTimeId = "1", currentDate = "10.09.2026"))
+        assertEquals(listOf("editFoodstuffUnit", "moveFoodstuffDiary", "addFoodstuff", "deleteFoodstuffDiary"), calls)
     }
 
     @Test fun rejectedInPlaceEditFallsBackToAddAndOldEntryDelete() = runTest {
@@ -247,6 +375,27 @@ class KalorickeRepositoryTest {
         val food = Foodstuff(title = "Перец красный сладкий")
         assertEquals(FoodCategory.VEGETABLE, repo.getFoodCategory(food))
         assertEquals("VEGETABLE", prefs.categories["Перец красный сладкий"])
+    }
+
+    @Test fun nanoRefinesDairyUrlToBeverageWithoutWebCall() = runTest {
+        val mockNano = object : com.example.kthealthsync.data.nano.NanoDraftClient() {
+            override suspend fun classifyFood(name: String): FoodCategory? {
+                return if (name.contains("milk", ignoreCase = true)) FoodCategory.BEVERAGE else FoodCategory.OTHER
+            }
+        }
+        val api = Proxy.newProxyInstance(KalorickeApiService::class.java.classLoader,
+            arrayOf(KalorickeApiService::class.java)) { _, method, _ ->
+            error("Unexpected api call: $method")
+        } as KalorickeApiService
+
+        val repo = KalorickeRepository(api, prefs, mockNano)
+        val milk = Foodstuff(
+            guid = "milk-1",
+            title = "Long life milk semi skimmed 1,5% fat Miil",
+            url = "mlecne-vyrobky/mleko-miil"
+        )
+        assertEquals(FoodCategory.BEVERAGE, repo.getFoodCategory(milk))
+        assertEquals("BEVERAGE", prefs.categories["milk-1"])
     }
 
     @Test fun missingDiaryPayloadCannotBeSyncedAsZeroTotals() = runTest {
@@ -463,6 +612,41 @@ class KalorickeRepositoryTest {
         assertEquals(FoodCategory.SUPPLEMENT, parsed["Rybí tuk"])
         assertEquals(FoodCategory.BEVERAGE, parsed["Sprite"])
         assertEquals(FoodCategory.OTHER, parsed["Chléb"])
+    }
+
+    @Test fun concurrentSessionExpiryTriggersSingleLoginRefresh() = runTest {
+        prefs.cookieFlow.value = "JSESSIONID=expired"
+        prefs.emailFlow.value = "test@example.test"
+        prefs.passwordHashFlow.value = "test-hash"
+        val loginCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val repo = repository { method, args ->
+            when (method) {
+                "getDiary" -> {
+                    val cookie = args[1] as String
+                    if (cookie.contains("JSESSIONID=expired")) {
+                        throw HttpException(retrofit2.Response.error<Any>(401, "".toResponseBody()))
+                    }
+                    assertTrue(cookie.contains("JSESSIONID=refreshed"))
+                    DiaryResponse(DiaryData(times = emptyList()))
+                }
+                "login" -> {
+                    loginCount.incrementAndGet()
+                    retrofit2.Response.success(
+                        LoginResponse(0, null),
+                        Headers.headersOf("Set-Cookie", "JSESSIONID=refreshed; Path=/")
+                    )
+                }
+                else -> error(method)
+            }
+        }
+        val jobs = (1..4).map { day ->
+            async(Dispatchers.Default) {
+                repo.getDiaryWithAutoLogin("0$day.11.2026")
+            }
+        }
+        val results = jobs.map { it.await() }
+        assertEquals(4, results.size)
+        assertEquals(1, loginCount.get())
     }
 
     private class MemoryPreferences : RepositoryPreferences {

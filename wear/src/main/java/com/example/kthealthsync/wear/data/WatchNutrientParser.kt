@@ -3,10 +3,59 @@ package com.example.kthealthsync.wear.data
 object WatchNutrientParser {
 
     private val DIGIT_SPACE_DIGIT_REGEX = "(\\d)\\s+(\\d)".toRegex()
+    private val FIRST_NUMBER_REGEX = "(\\d+(?:\\.\\d+)?)".toRegex()
+    private val GRAM_UNIT_REGEX = "\\b(g|г|kg|кг)\\b".toRegex(RegexOption.IGNORE_CASE)
+    private val LIQUID_UNIT_REGEX = "\\b(ml|мл|l|л)\\b".toRegex(RegexOption.IGNORE_CASE)
+    private val HAS_ENERGY_UNIT_REGEX = "(kcal|ккал|kj|кдж)".toRegex(RegexOption.IGNORE_CASE)
     private val MULT_PAREN_REGEX = "([\\d.]+)\\s*x[^(]*\\(([\\d.]+)\\s*(g|kg|ml|l)\\)".toRegex(RegexOption.IGNORE_CASE)
     private val PAREN_REGEX = "\\(([\\d.]+)\\s*(g|kg|ml|l)\\)".toRegex(RegexOption.IGNORE_CASE)
     private val MULT_REGEX = "([\\d.]+)\\s*x\\s*([\\d.]+)?\\s*(g|kg|ml|l)\\b".toRegex(RegexOption.IGNORE_CASE)
     private val SIMPLE_REGEX = "([\\d.]+)\\s*(g|kg|ml|l)\\b".toRegex(RegexOption.IGNORE_CASE)
+
+    fun parseEnergyKcal(energyStr: String?): Double? {
+        if (energyStr.isNullOrBlank()) return null
+        val normalized = energyStr.replace("\u00a0", " ").replace(",", ".").trim()
+        val cleaned = normalized.replace(DIGIT_SPACE_DIGIT_REGEX, "$1$2")
+        return FIRST_NUMBER_REGEX.find(cleaned)?.groupValues?.get(1)?.toDoubleOrNull()
+    }
+
+    fun isLiquidUnit(unitStr: String?): Boolean {
+        if (unitStr.isNullOrBlank()) return false
+        val normalized = unitStr.replace("\u00a0", " ").trim()
+        if (GRAM_UNIT_REGEX.containsMatchIn(normalized)) return false
+        return LIQUID_UNIT_REGEX.containsMatchIn(normalized)
+    }
+
+    fun resolveUnitLabel(
+        unitStr: String?,
+        gramLabel: String = "г",
+        mlLabel: String = "мл"
+    ): String {
+        return if (isLiquidUnit(unitStr)) mlLabel else gramLabel
+    }
+
+    fun formatFoodSubtitle(
+        energy: String?,
+        unit: String?,
+        kcalLabel: String = "ккал",
+        gramLabel: String = "г",
+        mlLabel: String = "мл"
+    ): String {
+        val trimmedEnergy = energy?.trim().orEmpty()
+        val formattedEnergy = when {
+            trimmedEnergy.isEmpty() -> ""
+            HAS_ENERGY_UNIT_REGEX.containsMatchIn(trimmedEnergy) -> trimmedEnergy
+            else -> "$trimmedEnergy $kcalLabel"
+        }
+        val trimmedUnit = unit?.trim().orEmpty()
+        val formattedUnit = when (trimmedUnit.lowercase()) {
+            "" -> ""
+            "g", "г" -> "/ 100 $gramLabel"
+            "ml", "мл" -> "/ 100 $mlLabel"
+            else -> "/ $trimmedUnit"
+        }
+        return "$formattedEnergy $formattedUnit".trim()
+    }
 
     fun parsePortionGrams(unitStr: String?): Double {
         if (unitStr.isNullOrBlank()) return 0.0

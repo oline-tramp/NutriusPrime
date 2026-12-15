@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tile_today_label">Nutrius Dnes</string>
+    <string name="tile_today_description">Denní kalorie, makra a rychlé přidání jídla</string>
+</resources>

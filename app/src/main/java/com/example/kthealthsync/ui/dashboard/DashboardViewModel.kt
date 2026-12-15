@@ -11,12 +11,14 @@ import com.example.kthealthsync.DebugLogger
 import com.example.kthealthsync.DiaryResponse
 import com.example.kthealthsync.FoodFormResponse
 import com.example.kthealthsync.Foodstuff
+import com.example.kthealthsync.MealTime
 import com.example.kthealthsync.PreferencesManager
 import com.example.kthealthsync.UnitOption
 import com.example.kthealthsync.data.repository.KalorickeRepository
 import com.example.kthealthsync.domain.model.DailySummary
 import com.example.kthealthsync.domain.model.DiaryEditResult
 import com.example.kthealthsync.domain.model.NutrientGoals
+import com.example.kthealthsync.domain.util.FoodPortionUtils
 import com.example.kthealthsync.domain.util.HydrationCalculator
 import com.example.kthealthsync.domain.util.NutrientParser
 import com.example.kthealthsync.sync.DailySummaryRecords
@@ -29,6 +31,7 @@ import com.example.kthealthsync.domain.time.DiaryDateState
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -47,17 +50,17 @@ sealed interface DashboardUiState {
     data class Error(val message: String) : DashboardUiState
 }
 
-private val COUNT_PORTION_REGEX = "([\\d.]+)\\s*(?:x\\s*)?(?:porce|porc|portion)".toRegex(RegexOption.IGNORE_CASE)
-private val PCT_REGEX = "([\\d.]+)\\s*%".toRegex()
+private val COUNT_PORTION_REGEX = "([\\d\\s\\u00A0.,]+)\\s*(?:x\\s*)?(?:porce|porc|portion)".toRegex(RegexOption.IGNORE_CASE)
+private val PCT_REGEX = "([\\d\\s\\u00A0.,]+)\\s*%".toRegex()
 
 class DashboardViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
 
-    private val prefs = PreferencesManager(application)
-    private val repository = KalorickeRepository(prefs = prefs)
-    private val healthConnectManager = HealthConnectManager(application)
+    private val app = application as NutriusApplication
+    private val prefs = app.preferencesManager
+    private val repository = app.repository
+    private val healthConnectManager = app.healthConnectManager
     private val dailyRequest = LatestRequest()
 
-    private val app = application as NutriusApplication
     val calendarDay = app.calendar.day
     private val dateState = DiaryDateState(app.calendar.refresh().date,
         savedState.get<String>("diaryFixedDate")?.let { DiaryDay.Fixed(LocalDate.parse(it)) } ?: DiaryDay.Today)
@@ -127,7 +130,18 @@ class DashboardViewModel(application: Application, private val savedState: Saved
             try {
                 val currentCookie = prefs.cookieFlow.first()
                 if (currentCookie.isNotEmpty()) {
-                    repository.fetchNutrientGoalsFromApi()
+                    val freshGoals = repository.fetchNutrientGoalsFromApi()
+                    val currentState = _uiState.value
+                    val today = app.calendar.refresh().date
+                    if (freshGoals != null && currentState is DashboardUiState.Success && currentState.date == today) {
+                        launch(Dispatchers.IO) {
+                            app.wearSyncManager.syncTodaySummaryToWatch(
+                                summary = currentState.summary,
+                                diaryResponse = currentState.diaryResponse,
+                                goals = freshGoals
+                            )
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -290,7 +304,8 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                     mealTime.copy(foodstuff = remaining)
                 }
             } else {
-                allTimes.map { mealTime ->
+                val hasTargetMeal = allTimes.any { it.id == targetTimeId }
+                val mapped = allTimes.map { mealTime ->
                     val remaining = mealTime.foodstuff?.filterNot { targetIds.contains(it.id) } ?: emptyList()
                     if (mealTime.id == targetTimeId) {
                         mealTime.copy(foodstuff = remaining + movedFoods)
@@ -298,6 +313,7 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                         mealTime.copy(foodstuff = remaining)
                     }
                 }
+                if (hasTargetMeal) mapped else mapped + MealTime(id = targetTimeId, foodstuff = movedFoods)
             }
 
             val updatedDiary = currentState.diaryResponse.copy(
@@ -344,6 +360,9 @@ class DashboardViewModel(application: Application, private val savedState: Saved
     ) {
         val dateStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
         repository.invalidateDiaryCache(dateStr)
+        if (request.date.isNotBlank() && request.date != dateStr) {
+            repository.invalidateDiaryCache(request.date)
+        }
         viewModelScope.launch {
             try {
                 val addResp = repository.addFoodstuff(request)
@@ -389,7 +408,8 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                     mealTime.copy(foodstuff = remaining)
                 }
             } else {
-                allTimes.map { mealTime ->
+                val hasTargetMeal = allTimes.any { it.id == targetTimeId }
+                val mapped = allTimes.map { mealTime ->
                     val hasOld = mealTime.foodstuff?.any { it.id == oldEntryId } == true
                     if (mealTime.id == targetTimeId) {
                         if (hasOld) {
@@ -406,6 +426,7 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                         mealTime.copy(foodstuff = remaining)
                     }
                 }
+                if (hasTargetMeal) mapped else mapped + MealTime(id = targetTimeId, foodstuff = listOf(updatedFood))
             }
 
             val diffSummary = if (isDifferentDay) {
@@ -425,8 +446,8 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                 val newSalt = NutrientParser.parseNutrient(updatedFood.salt)
                 val oldFiber = NutrientParser.parseNutrient(oldFood.fiber)
                 val newFiber = NutrientParser.parseNutrient(updatedFood.fiber)
-                val oldWater = HydrationCalculator.parseLiquidVolumeMl(oldFood, repository.getFoodCategorySync(oldFood))
-                val newWater = HydrationCalculator.parseLiquidVolumeMl(updatedFood, repository.getFoodCategorySync(updatedFood))
+                val oldWater = HydrationCalculator.parseLiquidVolumeMl(oldFood, repository::getFoodCategorySync)
+                val newWater = HydrationCalculator.parseLiquidVolumeMl(updatedFood, repository::getFoodCategorySync)
 
                 currentState.summary.copy(
                     kcal = (currentState.summary.kcal - oldKcal + newKcal).coerceAtLeast(0.0),
@@ -486,6 +507,12 @@ class DashboardViewModel(application: Application, private val savedState: Saved
         request: com.google.gson.JsonObject,
         onComplete: ((Boolean) -> Unit)? = null
     ) {
+        val currentDateStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+        repository.invalidateDiaryCache(currentDateStr)
+        val reqDate = request.get("date")?.takeIf { !it.isJsonNull }?.asString
+        if (!reqDate.isNullOrBlank() && reqDate != currentDateStr) {
+            repository.invalidateDiaryCache(reqDate)
+        }
         viewModelScope.launch {
             try {
                 val resp = repository.addPersonalMeal(request)
@@ -588,9 +615,14 @@ class DashboardViewModel(application: Application, private val savedState: Saved
     }
 
     fun addCustomFood(request: AddCustomFoodRequest, onResult: (Boolean) -> Unit) {
+        val currentDateStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+        repository.invalidateDiaryCache(currentDateStr)
+        if (request.date.isNotBlank() && request.date != currentDateStr) {
+            repository.invalidateDiaryCache(request.date)
+        }
         viewModelScope.launch {
             val resp = repository.addCustomFood(request)
-            val success = resp.code == 0
+            val success = resp.code == 0 || resp.code == null
             loadDailyData(silent = true)
             onResult(success)
         }
@@ -616,10 +648,12 @@ class DashboardViewModel(application: Application, private val savedState: Saved
 
         if (isSameDay && currentState is DashboardUiState.Success && currentState.date == _selectedDate.value && currentState.diaryResponse?.data?.times != null) {
             val allTimes = currentState.diaryResponse.data.times
-            val clonedFoods = foods.map { food ->
-                food.copy(id = "temp_clone_${System.currentTimeMillis()}_${food.id ?: food.guid ?: ""}")
+            val baseTs = System.currentTimeMillis()
+            val clonedFoods = foods.mapIndexed { idx, food ->
+                food.copy(id = "temp_clone_${baseTs}_${idx}_${food.id ?: food.guid ?: ""}")
             }
-            val updatedTimes = allTimes.map { mealTime ->
+            val hasTargetMeal = allTimes.any { it.id == targetTimeId }
+            val mappedTimes = allTimes.map { mealTime ->
                 val currentList = mealTime.foodstuff ?: emptyList()
                 if (mealTime.id == targetTimeId) {
                     mealTime.copy(foodstuff = currentList + clonedFoods)
@@ -627,11 +661,17 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                     mealTime
                 }
             }
+            val updatedTimes = if (hasTargetMeal) {
+                mappedTimes
+            } else {
+                mappedTimes + MealTime(id = targetTimeId, foodstuff = clonedFoods)
+            }
             val updatedDiary = currentState.diaryResponse.copy(
                 data = currentState.diaryResponse.data.copy(times = updatedTimes)
             )
-            _uiState.value = currentState.copy(diaryResponse = updatedDiary)
-            updateNotificationIfToday(currentState.summary, currentState.date)
+            val updatedSummary = recalculateOptimisticSummaryAdd(currentState.summary, foods)
+            _uiState.value = currentState.copy(summary = updatedSummary, diaryResponse = updatedDiary)
+            updateNotificationIfToday(updatedSummary, currentState.date)
         }
 
         viewModelScope.launch {
@@ -660,10 +700,12 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                                 val amount = when {
                                     selectedUnit.multiplier == 1.0 && portionGrams > 0 -> portionGrams
                                     selectedUnit.multiplier == -2.0 -> {
-                                        COUNT_PORTION_REGEX.find(food.unit ?: "")?.groupValues?.get(1)?.toDoubleOrNull() ?: 1.0
+                                        COUNT_PORTION_REGEX.find(food.unit ?: "")?.groupValues?.get(1)
+                                            ?.let { FoodPortionUtils.parseNumberInput(it) } ?: 1.0
                                     }
                                     selectedUnit.multiplier == -1.0 -> {
-                                        PCT_REGEX.find(food.unit ?: "")?.groupValues?.get(1)?.toDoubleOrNull() ?: 100.0
+                                        PCT_REGEX.find(food.unit ?: "")?.groupValues?.get(1)
+                                            ?.let { FoodPortionUtils.parseNumberInput(it) } ?: 100.0
                                     }
                                     portionGrams > 0 && selectedUnit.multiplier != null && selectedUnit.multiplier > 0 ->
                                         portionGrams / selectedUnit.multiplier
@@ -692,16 +734,16 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                             title = food.title ?: food.name ?: food.nazev ?: "",
                             diaryTimeGuid = targetTimeId,
                             date = dateToUse,
-                            energy = food.energy ?: "0",
+                            energy = FoodPortionUtils.formatNonNegative(NutrientParser.parseNutrient(food.energy)) ?: "0",
                             energyUnit = "kcal",
                             detailValues = true,
-                            protein = food.protein ?: "0",
-                            carbohydrate = food.carbohydrate ?: "0",
-                            fat = food.fat ?: "0",
-                            fiber = food.fiber,
-                            sugar = food.sugar,
-                            salt = food.salt,
-                            water = food.water
+                            protein = FoodPortionUtils.formatNonNegative(NutrientParser.parseNutrient(food.protein)) ?: "0",
+                            carbohydrate = FoodPortionUtils.formatNonNegative(NutrientParser.parseNutrient(food.carbohydrate)) ?: "0",
+                            fat = FoodPortionUtils.formatNonNegative(NutrientParser.parseNutrient(food.fat)) ?: "0",
+                            fiber = FoodPortionUtils.formatOptionalPositive(NutrientParser.parseNutrient(food.fiber)),
+                            sugar = FoodPortionUtils.formatOptionalPositive(NutrientParser.parseNutrient(food.sugar)),
+                            salt = FoodPortionUtils.formatOptionalPositive(NutrientParser.parseNutrient(food.salt)),
+                            water = FoodPortionUtils.formatOptionalPositive(NutrientParser.parseNutrient(food.water))
                         )
                         val resp = repository.addCustomFood(request)
                         if (resp.code != 0 && resp.code != null) {
@@ -718,19 +760,45 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                         continue
                     }
 
-                    val portion = NutrientParser.parsePortionGrams(food.unit).coerceAtLeast(1.0)
-                    val multStr = if (portion == portion.toInt().toDouble()) portion.toInt().toString() else String.format(Locale.US, "%.1f", portion)
+                    val formUnitOptions = try {
+                        repository.getFoodForm(guid).data?.unitOptions.orEmpty()
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        emptyList()
+                    }
 
-                    val request = AddFoodRequest(
-                        guid = guid,
-                        title = food.title ?: food.name ?: food.nazev ?: "",
-                        url = food.url ?: "",
-                        date = dateToUse,
-                        multiplier = multStr,
-                        diaryTimeGuid = targetTimeId,
-                        unitGuid = "0000000000000001",
-                        unitOptions = listOf(UnitOption("0000000000000001", "1 g", 1.0))
-                    )
+                    val request = if (formUnitOptions.isNotEmpty()) {
+                        val parsed = FoodPortionUtils.parseInitialAmountAndUnit(food.unit)
+                        val (chosenOpt, chosenAmt) = FoodPortionUtils.matchUnitOption(parsed, food.unit, formUnitOptions)
+                        val opts = formUnitOptions.mapNotNull { opt ->
+                            val id = opt.id ?: return@mapNotNull null
+                            UnitOption(id, opt.title ?: "", opt.multiplier ?: 1.0)
+                        }.ifEmpty {
+                            listOf(UnitOption(chosenOpt.id ?: "0000000000000001", chosenOpt.title ?: "1 g", chosenOpt.multiplier ?: 1.0))
+                        }
+                        AddFoodRequest(
+                            guid = guid,
+                            title = food.title ?: food.name ?: food.nazev ?: "",
+                            url = food.url ?: "",
+                            date = dateToUse,
+                            multiplier = FoodPortionUtils.formatAmount(chosenAmt),
+                            diaryTimeGuid = targetTimeId,
+                            unitGuid = chosenOpt.id ?: "0000000000000001",
+                            unitOptions = opts
+                        )
+                    } else {
+                        val portion = NutrientParser.parsePortionGrams(food.unit).takeIf { it > 0.0 } ?: 1.0
+                        AddFoodRequest(
+                            guid = guid,
+                            title = food.title ?: food.name ?: food.nazev ?: "",
+                            url = food.url ?: "",
+                            date = dateToUse,
+                            multiplier = FoodPortionUtils.formatAmount(portion),
+                            diaryTimeGuid = targetTimeId,
+                            unitGuid = "0000000000000001",
+                            unitOptions = listOf(UnitOption("0000000000000001", "1 g", 1.0))
+                        )
+                    }
                     val resp = repository.addFoodstuff(request)
                     if (resp.code != 0 && resp.code != null) {
                         allSuccess = false
@@ -746,6 +814,42 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                 onComplete?.invoke(false)
             }
         }
+    }
+
+    private fun recalculateOptimisticSummaryAdd(
+        currentSummary: DailySummary,
+        addedFoods: List<Foodstuff>
+    ): DailySummary {
+        var dKcal = 0.0
+        var dProt = 0.0
+        var dFat = 0.0
+        var dCarb = 0.0
+        var dSugar = 0.0
+        var dSalt = 0.0
+        var dWater = 0.0
+        var dFiber = 0.0
+
+        for (f in addedFoods) {
+            dKcal += NutrientParser.parseNutrient(f.energy)
+            dProt += NutrientParser.parseNutrient(f.protein)
+            dFat += NutrientParser.parseNutrient(f.fat)
+            dCarb += NutrientParser.parseNutrient(f.carbohydrate)
+            dSugar += NutrientParser.parseNutrient(f.sugar)
+            dSalt += NutrientParser.parseNutrient(f.salt)
+            dWater += HydrationCalculator.parseLiquidVolumeMl(f, repository::getFoodCategorySync)
+            dFiber += NutrientParser.parseNutrient(f.fiber)
+        }
+
+        return currentSummary.copy(
+            kcal = (currentSummary.kcal + dKcal).coerceAtLeast(0.0),
+            protein = (currentSummary.protein + dProt).coerceAtLeast(0.0),
+            fat = (currentSummary.fat + dFat).coerceAtLeast(0.0),
+            carb = (currentSummary.carb + dCarb).coerceAtLeast(0.0),
+            sugar = (currentSummary.sugar + dSugar).coerceAtLeast(0.0),
+            salt = (currentSummary.salt + dSalt).coerceAtLeast(0.0),
+            water = (currentSummary.water + dWater).coerceAtLeast(0.0),
+            fiber = (currentSummary.fiber + dFiber).coerceAtLeast(0.0)
+        )
     }
 
     private fun recalculateOptimisticSummary(
@@ -768,7 +872,7 @@ class DashboardViewModel(application: Application, private val savedState: Saved
             dCarb += NutrientParser.parseNutrient(f.carbohydrate)
             dSugar += NutrientParser.parseNutrient(f.sugar)
             dSalt += NutrientParser.parseNutrient(f.salt)
-            dWater += HydrationCalculator.parseLiquidVolumeMl(f, repository.getFoodCategorySync(f))
+            dWater += HydrationCalculator.parseLiquidVolumeMl(f, repository::getFoodCategorySync)
             dFiber += NutrientParser.parseNutrient(f.fiber)
         }
 
@@ -786,6 +890,15 @@ class DashboardViewModel(application: Application, private val savedState: Saved
 
     private fun updateNotificationIfToday(summary: DailySummary, date: LocalDate) {
         app.dailyProgress.publish(date, summary)
+        if (date == app.calendar.refresh().date) {
+            val diaryResponse = (_uiState.value as? DashboardUiState.Success)
+                ?.takeIf { it.date == date }
+                ?.diaryResponse
+            val goals = nutrientGoals.value
+            viewModelScope.launch(Dispatchers.IO) {
+                app.wearSyncManager.syncTodaySummaryToWatch(summary, diaryResponse, goals)
+            }
+        }
     }
 
     private fun loadDailyData(silent: Boolean = false) {

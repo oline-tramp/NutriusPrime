@@ -36,8 +36,8 @@ jobs:
           packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
           log-accepted-android-sdk-licenses: false
 
-      - name: Run unit tests, Android Lint and debug build
-        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Run unit tests, Android Lint and debug builds
+        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :wear:testDebugUnitTest :app:lintDebug :wear:lintDebug :app:assembleDebug :wear:assembleDebug
 
       - name: Upload test and Lint reports
         if: always()
@@ -48,13 +48,18 @@ jobs:
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/*.xml
             app/build/reports/lint-results-debug.*
+            wear/build/reports/tests/testDebugUnitTest/
+            wear/build/test-results/testDebugUnitTest/*.xml
+            wear/build/reports/lint-results-debug.*
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Upload debug APK
+      - name: Upload debug APKs
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: debug-apks
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            wear/build/outputs/apk/debug/wear-debug.apk
           if-no-files-found: error
           retention-days: 7

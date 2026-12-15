@@ -102,13 +102,41 @@ class AppUpdateManager(
     companion object {
         private const val TAG = "AppUpdateManager"
         private const val CHECK_INTERVAL_MS = 15 * 60 * 1000L // 15 minutes
+        private val ALLOWED_DOWNLOAD_HOSTS = setOf(
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com"
+        )
+
+        internal fun isAllowedUpdateUrl(url: String): Boolean {
+            val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+            if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+            val host = parsed.host?.lowercase(java.util.Locale.ROOT) ?: return false
+            return host in ALLOWED_DOWNLOAD_HOSTS
+        }
+
+        internal fun hasApkZipHeader(file: File): Boolean {
+            if (!file.exists() || file.length() < 4) return false
+            return try {
+                val header = ByteArray(4)
+                file.inputStream().use { it.read(header) } == 4 &&
+                    header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
+                    header[2] == 0x03.toByte() &&
+                    header[3] == 0x04.toByte()
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         @Volatile
         private var instance: AppUpdateManager? = null
 
         fun getInstance(context: Context): AppUpdateManager {
             return instance ?: synchronized(this) {
-                instance ?: AppUpdateManager(PreferencesManager(context.applicationContext)).also {
+                val app = context.applicationContext as? com.example.kthealthsync.NutriusApplication
+                val prefs = app?.preferencesManager ?: PreferencesManager(context.applicationContext)
+                instance ?: AppUpdateManager(prefs).also {
                     instance = it
                 }
             }
@@ -186,6 +214,10 @@ class AppUpdateManager(
 
     fun downloadAndInstall(context: Context, downloadUrl: String, displayVersion: String) {
         if (_downloadState.value is DownloadState.Downloading) return
+        if (!isAllowedUpdateUrl(downloadUrl)) {
+            _downloadState.value = DownloadState.Error("Untrusted update URL")
+            return
+        }
 
         scope.launch {
             _downloadState.value = DownloadState.Downloading(0)
@@ -194,13 +226,15 @@ class AppUpdateManager(
                 // Clean up any old downloaded APK files
                 updatesDir.listFiles()?.forEach { it.delete() }
 
-                val targetFile = File(updatesDir, "NutriusPrime-$displayVersion.apk")
+                val safeVersion = displayVersion.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val targetFile = File(updatesDir, "NutriusPrime-$safeVersion.apk")
                 Log.d(TAG, "Downloading $downloadUrl to ${targetFile.absolutePath}")
 
                 val client = OkHttpClient.Builder()
                     .connectTimeout(30, TimeUnit.SECONDS)
                     .readTimeout(60, TimeUnit.SECONDS)
                     .followRedirects(true)
+                    .followSslRedirects(true)
                     .build()
 
                 val request = Request.Builder()
@@ -211,6 +245,9 @@ class AppUpdateManager(
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IOException("HTTP ${response.code}: ${response.message}")
+                    }
+                    if (!isAllowedUpdateUrl(response.request.url.toString())) {
+                        throw IOException("Redirected to untrusted host")
                     }
                     val body = response.body ?: throw IOException("Empty response body")
                     val contentLength = body.contentLength()
@@ -236,6 +273,11 @@ class AppUpdateManager(
                             output.flush()
                         }
                     }
+                }
+
+                if (!hasApkZipHeader(targetFile)) {
+                    targetFile.delete()
+                    throw IOException("Downloaded file is not a valid APK")
                 }
 
                 Log.d(TAG, "Download finished successfully, launching installer")
@@ -276,6 +318,7 @@ class AppUpdateManager(
     }
 
     fun openUpdateInBrowser(context: Context, downloadUrl: String) {
+        if (!isAllowedUpdateUrl(downloadUrl)) return
         try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -286,10 +329,12 @@ class AppUpdateManager(
     }
 
     fun downloadWearApk(context: Context, downloadUrl: String, displayVersion: String) {
+        if (!isAllowedUpdateUrl(downloadUrl)) return
         try {
             val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
             val uri = Uri.parse(downloadUrl)
-            val fileName = "NutriusPrime-Wear-$displayVersion.apk"
+            val safeVersion = displayVersion.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val fileName = "NutriusPrime-Wear-$safeVersion.apk"
             val request = android.app.DownloadManager.Request(uri).apply {
                 setTitle("NutriusPrime Wear $displayVersion")
                 setDescription("Загрузка обновления для часов...")

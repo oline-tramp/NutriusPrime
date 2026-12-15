@@ -3,10 +3,13 @@ package com.example.kthealthsync
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -17,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -27,7 +31,6 @@ import androidx.lifecycle.lifecycleScope
 import com.example.kthealthsync.domain.model.AppLanguage
 import com.example.kthealthsync.domain.model.LocalAppStrings
 import com.example.kthealthsync.domain.model.getAppStrings
-import com.example.kthealthsync.sync.HealthConnectManager
 import com.example.kthealthsync.ui.dashboard.DashboardScreen
 import com.example.kthealthsync.ui.dashboard.DashboardUiState
 import com.example.kthealthsync.ui.dashboard.DashboardViewModel
@@ -42,7 +45,6 @@ import com.example.kthealthsync.ui.update.AppUpdatePrompt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import com.example.kthealthsync.data.repository.KalorickeRepository
 import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
@@ -51,28 +53,37 @@ class MainActivity : ComponentActivity() {
         const val ACTION_ADD_FOOD = "com.example.kthealthsync.action.ADD_FOOD"
         const val ACTION_SCAN_BARCODE = "com.example.kthealthsync.action.SCAN_BARCODE"
         const val ACTION_VIEW_TODAY = "com.example.kthealthsync.action.VIEW_TODAY"
+        private const val WATCH_SYNC_INTERVAL_MS = 5 * 60 * 1000L
     }
 
-    private lateinit var prefs: PreferencesManager
-    private val healthConnectManager by lazy { HealthConnectManager(this) }
+    private val nutriusApp: NutriusApplication get() = application as NutriusApplication
+    private val prefs: PreferencesManager get() = nutriusApp.preferencesManager
+    private val healthConnectManager get() = nutriusApp.healthConnectManager
     private val searchViewModel: SearchViewModel by viewModels()
     private val dashboardViewModel: DashboardViewModel by viewModels()
     private val pendingIntentAction = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    @Volatile
+    private var lastWatchSyncMs: Long = 0L
 
     override fun onResume() {
         super.onResume()
         dashboardViewModel.onResume()
         lifecycleScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            if (now - lastWatchSyncMs < WATCH_SYNC_INTERVAL_MS) return@launch
             val cookie = prefs.cookieFlow.first()
-            if (cookie.isNotBlank()) {
-                val repo = KalorickeRepository(prefs = prefs)
-                try {
-                    val frequent = repo.getFrequentFoodstuff(limit = 15)
-                    val favorites = repo.getFavoriteFoodstuff(limit = 15)
-                    val combined = (frequent + favorites).distinctBy { item -> item.id ?: item.url }
-                    com.example.kthealthsync.wear.WearSyncManager(applicationContext).syncDataToWatch(cookie, combined)
-                } catch (_: Exception) {}
-            }
+            if (cookie.isBlank()) return@launch
+            val wearSync = nutriusApp.wearSyncManager
+            if (!wearSync.hasConnectedWatch()) return@launch
+            try {
+                val repo = nutriusApp.repository
+                val frequent = repo.getFrequentFoodstuff(limit = 15)
+                val favorites = repo.getFavoriteFoodstuff(limit = 15)
+                val combined = (frequent + favorites).distinctBy { item -> item.id ?: item.url }
+                val freshCookie = prefs.cookieFlow.first().ifBlank { cookie }
+                wearSync.syncDataToWatch(freshCookie, combined)
+                lastWatchSyncMs = System.currentTimeMillis()
+            } catch (_: Exception) {}
         }
     }
 
@@ -92,9 +103,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.parseColor("#121212")
-        window.navigationBarColor = android.graphics.Color.parseColor("#121212")
-        prefs = PreferencesManager(this)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         handleIntent(intent)
 
         lifecycleScope.launch {
@@ -146,15 +158,16 @@ class MainActivity : ComponentActivity() {
                 ) {
                     val context = androidx.compose.ui.platform.LocalContext.current
                     Surface(modifier = Modifier.fillMaxSize()) {
-                        var currentScreen by remember { mutableStateOf("dashboard") }
+                        var currentScreen by rememberSaveable { mutableStateOf("dashboard") }
+                        var debugReturnScreen by rememberSaveable { mutableStateOf("dashboard") }
                         var scanInProgress by remember { mutableStateOf(false) }
                         val addingFood = currentScreen == "search" || scanInProgress
                         DisposableEffect(addingFood) {
                             val release = if (addingFood) dashboardViewModel.holdDate() else null
                             onDispose { release?.invoke() }
                         }
-                        var preselectedMealTimeGuid by remember { mutableStateOf<String?>(null) }
-                        var initialSearchBarcode by remember { mutableStateOf<String?>(null) }
+                        var preselectedMealTimeGuid by rememberSaveable { mutableStateOf<String?>(null) }
+                        var initialSearchBarcode by rememberSaveable { mutableStateOf<String?>(null) }
                         val selectedDate by dashboardViewModel.selectedDate.collectAsState()
                         val dashboardUiState by dashboardViewModel.uiState.collectAsState()
 
@@ -207,6 +220,7 @@ class MainActivity : ComponentActivity() {
                         BackHandler(enabled = currentScreen != "dashboard") {
                             when (currentScreen) {
                                 "login" -> currentScreen = "settings"
+                                "debug" -> currentScreen = debugReturnScreen
                                 "search" -> {
                                     preselectedMealTimeGuid = null
                                     initialSearchBarcode = null
@@ -221,7 +235,10 @@ class MainActivity : ComponentActivity() {
                             DashboardScreen(
                                 viewModel = dashboardViewModel,
                                 onSettingsClick = { currentScreen = "settings" },
-                                onDebugClick = { currentScreen = "debug" },
+                                onDebugClick = {
+                                    debugReturnScreen = "dashboard"
+                                    currentScreen = "debug"
+                                },
                                 onAddFoodClick = { mealTimeGuid ->
                                     preselectedMealTimeGuid = mealTimeGuid
                                     initialSearchBarcode = null
@@ -248,8 +265,11 @@ class MainActivity : ComponentActivity() {
 
                             AnimatedVisibility(
                                 visible = currentScreen == "search",
-                                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+                                enter = fadeIn(animationSpec = tween(140)) + slideInVertically(
+                                    animationSpec = tween(160),
+                                    initialOffsetY = { it / 16 }
+                                ),
+                                exit = fadeOut(animationSpec = tween(120))
                             ) {
                                 val formattedDate = selectedDate.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
                                 val summary = (dashboardUiState as? DashboardUiState.Success)?.takeIf { it.date == selectedDate }?.summary
@@ -305,7 +325,15 @@ class MainActivity : ComponentActivity() {
                                         Toast.makeText(this@MainActivity, "Health Connect is not available on this device", Toast.LENGTH_LONG).show()
                                     }
                                 },
-                                onLoginClick = { currentScreen = "login" }
+                                onLoginClick = { currentScreen = "login" },
+                                onDebugClick = {
+                                    debugReturnScreen = "settings"
+                                    currentScreen = "debug"
+                                },
+                                onLoggedOut = {
+                                    lastWatchSyncMs = 0L
+                                    dashboardViewModel.refresh()
+                                }
                             )
                         }
 
@@ -314,7 +342,7 @@ class MainActivity : ComponentActivity() {
                             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                             exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
                         ) {
-                            DebugLogsScreen(onBack = { currentScreen = "dashboard" })
+                            DebugLogsScreen(onBack = { currentScreen = debugReturnScreen })
                         }
 
                         AnimatedVisibility(

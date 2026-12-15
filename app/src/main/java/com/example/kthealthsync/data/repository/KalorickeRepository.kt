@@ -16,7 +16,11 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 class KalorickeRepository(
     private val api: KalorickeApiService = RetrofitClient.instance,
@@ -43,8 +47,10 @@ class KalorickeRepository(
         }
     }
 
-    private val goalsMutex = kotlinx.coroutines.sync.Mutex()
-    
+    private val goalsMutex = Mutex()
+    private val loginMutex = Mutex()
+    private val categoryLookupSemaphore = Semaphore(permits = 4)
+
     @Volatile
     private var cachedMealMap: Map<String, String> = emptyMap()
     @Volatile
@@ -68,14 +74,67 @@ class KalorickeRepository(
         }
     }
 
+    fun clearAllCaches() {
+        invalidateDiaryCache()
+        recipeDetailsCache.clear()
+        macroCache.clear()
+        categoryMemoryCache.clear()
+        cachedMealMap = emptyMap()
+        lastMealListFetchTime = 0
+        lastGoalsFetchTime = 0
+    }
+
     suspend fun getCookie(): String = prefs.cookieFlow.first()
 
     suspend fun login(email: String, md5Password: String): retrofit2.Response<LoginResponse> {
         return api.login(LoginRequest(email, md5Password))
     }
 
+    /**
+     * Serializes session refreshes so concurrent HTTP 302/401 responses only trigger one login request.
+     * Returns the fresh cookie if login succeeded (or was already completed by another coroutine).
+     */
+    private suspend fun refreshSession(failedCookie: String, operationName: String): String? = loginMutex.withLock {
+        val latestCookie = getCookie()
+        if (latestCookie.isNotBlank() && latestCookie != failedCookie) {
+            DebugLogger.addActionLog("[$operationName] Reusing session refreshed by concurrent request.")
+            return@withLock latestCookie
+        }
+
+        val email = prefs.emailFlow.first()
+        val passHash = prefs.passwordHashFlow.first()
+        if (email.isEmpty() || passHash.isEmpty()) {
+            DebugLogger.addActionLog("[$operationName] 302/401 received but no credentials saved for auto-login.")
+            return@withLock null
+        }
+
+        DebugLogger.addActionLog("[$operationName] 302/401 received. Attempting auto-login...")
+        return@withLock try {
+            val loginResp = api.login(LoginRequest(email, passHash))
+            if (loginResp.isSuccessful && loginResp.body()?.code == 0) {
+                val jsessionCookie = loginResp.headers().values("Set-Cookie").firstOrNull { it.contains("JSESSIONID") }
+                if (jsessionCookie != null) {
+                    val newCookie = jsessionCookie.substringBefore(";")
+                    prefs.saveCookie(newCookie)
+                    DebugLogger.addActionLog("[$operationName] Auto-login successful, retrying...")
+                    newCookie
+                } else {
+                    DebugLogger.addActionLog("[$operationName] Auto-login response missing JSESSIONID cookie.")
+                    null
+                }
+            } else {
+                DebugLogger.addActionLog("[$operationName] Auto-login failed: HTTP ${loginResp.code()}")
+                null
+            }
+        } catch (loginEx: Exception) {
+            if (loginEx is CancellationException) throw loginEx
+            DebugLogger.addActionLog("[$operationName] Auto-login request error: ${loginEx.message}")
+            null
+        }
+    }
+
     suspend fun getDiaryWithAutoLogin(date: String): DiaryResponse {
-        var cookie = getCookie()
+        val cookie = getCookie()
         if (cookie.isBlank()) throw IllegalStateException("No authentication cookie available. Please log in.")
 
         try {
@@ -83,38 +142,15 @@ class KalorickeRepository(
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             val code = (e as? retrofit2.HttpException)?.code()
-            val errorMsg = e.message ?: ""
             val isAuthError = code == 302 || code == 401
 
             if (isAuthError) {
-                val email = prefs.emailFlow.first()
-                val passHash = prefs.passwordHashFlow.first()
-                DebugLogger.addActionLog("Session expired (302/401). Saved creds: email=${email.isNotEmpty()}, hash=${passHash.isNotEmpty()}")
-
-                if (email.isNotEmpty() && passHash.isNotEmpty()) {
-                    DebugLogger.addActionLog("Attempting auto-login...")
-                    try {
-                        val loginResp = api.login(LoginRequest(email, passHash))
-                        if (loginResp.isSuccessful && loginResp.body()?.code == 0) {
-                            val jsessionCookie = loginResp.headers().values("Set-Cookie").firstOrNull { it.contains("JSESSIONID") }
-                            if (jsessionCookie != null) {
-                                cookie = jsessionCookie.substringBefore(";")
-                                prefs.saveCookie(cookie)
-                                DebugLogger.addActionLog("Auto-login successful, retrying fetch...")
-                                return api.getDiary(date, cookie)
-                            }
-                        } else {
-                            DebugLogger.addActionLog("Auto-login failed. Server returned code ${loginResp.code()}")
-                        }
-                    } catch (loginEx: Exception) {
-                        if (loginEx is CancellationException) throw loginEx
-                        DebugLogger.addActionLog("Auto-login request failed: ${loginEx.message}")
-                    }
-                } else {
-                    DebugLogger.addActionLog("Cannot auto-login: No credentials saved.")
+                val newCookie = refreshSession(cookie, "getDiary")
+                if (newCookie != null) {
+                    return api.getDiary(date, newCookie)
                 }
             } else {
-                DebugLogger.addActionLog("Fetch error (not 302): $errorMsg")
+                DebugLogger.addActionLog("Fetch error (not 302): ${e.message ?: ""}")
             }
             throw e
         }
@@ -214,29 +250,47 @@ class KalorickeRepository(
         }
 
         val distinctFoods = leafFoods.distinctBy { it.guid ?: it.title ?: it.name ?: it.nazev }
-        val foodsNeedingLookup = distinctFoods.filter { food ->
+        val uncachedFoods = distinctFoods.filter { food ->
             val key = food.guid ?: food.title ?: food.name ?: food.nazev ?: return@filter false
-            categoryMemoryCache[key] == null && prefs.getFoodCategory(key) == null &&
-                FoodHtmlParser.parseCategoryFromUrl(food.url, food.title ?: food.name ?: food.nazev) == null
+            categoryMemoryCache[key] == null && prefs.getFoodCategory(key) == null
+        }
+        val foodsNeedingWeb = uncachedFoods.filter { food ->
+            FoodHtmlParser.parseCategoryFromUrl(food.url, food.title ?: food.name ?: food.nazev) == null
         }
 
-        if (foodsNeedingLookup.isNotEmpty()) {
-            coroutineScope {
-                foodsNeedingLookup.map { food ->
-                    async {
-                        val cat = fetchFoodCategoryFromWeb(food)
-                        if (cat != null) {
-                            val key = food.guid ?: food.title ?: food.name ?: food.nazev
-                            if (key != null) {
-                                categoryMemoryCache[key] = cat
-                                prefs.saveFoodCategory(key, cat.name)
-                            }
-                        }
+        if (uncachedFoods.isNotEmpty()) {
+            // Cache direct URL categories immediately (non-OTHER are final; OTHER skips web fetch and may be refined by Nano)
+            for (food in uncachedFoods) {
+                val directCat = FoodHtmlParser.parseCategoryFromUrl(food.url, food.title ?: food.name ?: food.nazev)
+                if (directCat != null) {
+                    val key = food.guid ?: food.title ?: food.name ?: food.nazev
+                    if (key != null) {
+                        categoryMemoryCache[key] = directCat
+                        prefs.saveFoodCategory(key, directCat.name)
                     }
-                }.awaitAll()
+                }
             }
 
-            val foodsForNano = foodsNeedingLookup.filter { food ->
+            if (foodsNeedingWeb.isNotEmpty()) {
+                coroutineScope {
+                    foodsNeedingWeb.map { food ->
+                        async {
+                            val cat = categoryLookupSemaphore.withPermit {
+                                fetchFoodCategoryFromWeb(food)
+                            }
+                            if (cat != null) {
+                                val key = food.guid ?: food.title ?: food.name ?: food.nazev
+                                if (key != null) {
+                                    categoryMemoryCache[key] = cat
+                                    prefs.saveFoodCategory(key, cat.name)
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+
+            val foodsForNano = uncachedFoods.filter { food ->
                 val key = food.guid ?: food.title ?: food.name ?: food.nazev ?: return@filter false
                 val current = categoryMemoryCache[key] ?: prefs.getFoodCategory(key)?.let { runCatching { FoodCategory.valueOf(it) }.getOrNull() }
                 current == null || current == FoodCategory.OTHER
@@ -275,7 +329,7 @@ class KalorickeRepository(
             carb += NutrientParser.parseNutrient(f.carbohydrate)
             sugar += NutrientParser.parseNutrient(f.sugar)
             salt += NutrientParser.parseNutrient(f.salt)
-            water += HydrationCalculator.parseLiquidVolumeMl(f, getFoodCategorySync(f))
+            water += HydrationCalculator.parseLiquidVolumeMl(f, ::getFoodCategorySync)
             fiber += NutrientParser.parseNutrient(f.fiber)
         }
 
@@ -316,7 +370,7 @@ class KalorickeRepository(
             carbBreakdown = NutrientCalculator.aggregateMacro(allFoodstuffs, { NutrientParser.parseNutrient(it.carbohydrate) }, withMeals),
             sugarBreakdown = NutrientCalculator.aggregateMacro(allFoodstuffs, { NutrientParser.parseNutrient(it.sugar) }, withMeals),
             saltBreakdown = NutrientCalculator.aggregateMacro(allFoodstuffs, { NutrientParser.parseNutrient(it.salt) }, withMeals),
-            waterBreakdown = NutrientCalculator.aggregateMacro(allFoodstuffs, { HydrationCalculator.parseLiquidVolumeMl(it, getFoodCategorySync(it)) }, withMeals),
+            waterBreakdown = NutrientCalculator.aggregateMacro(allFoodstuffs, { HydrationCalculator.parseLiquidVolumeMl(it, ::getFoodCategorySync) }, withMeals),
             fiberBreakdown = NutrientCalculator.aggregateMacro(allFoodstuffs, { NutrientParser.parseNutrient(it.fiber) }, withMeals),
             vegGrams = vegGrams,
             fruitGrams = fruitGrams,
@@ -365,14 +419,14 @@ class KalorickeRepository(
 
         // 1. Direct URL on food if present
         val directCat = FoodHtmlParser.parseCategoryFromUrl(food.url, food.title ?: food.name ?: food.nazev)
-        if (directCat != null) {
+        if (directCat != null && directCat != FoodCategory.OTHER) {
             categoryMemoryCache[key] = directCat
             prefs.saveFoodCategory(key, directCat.name)
             return directCat
         }
 
-        // 3. Fetch category from Kalorické Tabulky (API form URL / HTML breadcrumbs)
-        var cat = fetchFoodCategoryFromWeb(food)
+        // 2. Fetch category from Kalorické Tabulky (API form URL / HTML breadcrumbs) if URL didn't classify it
+        var cat: FoodCategory? = directCat ?: fetchFoodCategoryFromWeb(food)
         var lookupSucceeded = (cat != null)
 
         // 4. Fallback to Gemini Nano if KT gave OTHER or couldn't categorize
@@ -438,12 +492,43 @@ class KalorickeRepository(
     }
 
 
+    private fun hasExpiredSessionCookie(headers: okhttp3.Headers, sentCookie: String): Boolean {
+        val newJsession = headers.values("Set-Cookie")
+            .firstOrNull { it.contains("JSESSIONID=", ignoreCase = true) }
+            ?.substringBefore(";")
+            ?.trim()
+            ?: return false
+        val sentJsession = sentCookie.split(";")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("JSESSIONID=", ignoreCase = true) }
+        return sentJsession == null || !newJsession.equals(sentJsession, ignoreCase = true)
+    }
+
+    private fun unwrapAuthenticatedAutocomplete(
+        response: retrofit2.Response<List<AutocompleteResponseItem>>,
+        sentCookie: String
+    ): List<AutocompleteResponseItem> {
+        if (!response.isSuccessful) {
+            throw retrofit2.HttpException(response)
+        }
+        if (hasExpiredSessionCookie(response.headers(), sentCookie)) {
+            throw retrofit2.HttpException(
+                retrofit2.Response.error<Any>(
+                    401,
+                    "Session expired (anonymous Set-Cookie)".toResponseBody()
+                )
+            )
+        }
+        return response.body().orEmpty().filter { it.id != null }
+    }
+
     suspend fun getFrequentFoodstuff(page: Int = 0, limit: Int = 10): List<AutocompleteResponseItem> {
         val cookie = getCookie()
         if (cookie.isEmpty()) return emptyList()
         return try {
             executeWithRetry(operationName = "getFrequentFoodstuff") { cookieParam ->
-                api.getFrequentFoodstuff(page = page, limit = limit, cookie = cookieParam).filter { it.id != null }
+                val resp = api.getFrequentFoodstuff(page = page, limit = limit, cookie = cookieParam)
+                unwrapAuthenticatedAutocomplete(resp, cookieParam)
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -457,7 +542,8 @@ class KalorickeRepository(
         if (cookie.isEmpty()) return emptyList()
         return try {
             executeWithRetry(operationName = "getFavoriteFoodstuff") { cookieParam ->
-                api.getFavoriteFoodstuff(page = page, limit = limit, cookie = cookieParam).filter { it.id != null }
+                val resp = api.getFavoriteFoodstuff(page = page, limit = limit, cookie = cookieParam)
+                unwrapAuthenticatedAutocomplete(resp, cookieParam)
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -507,7 +593,12 @@ class KalorickeRepository(
     suspend fun addPersonalMeal(request: com.google.gson.JsonObject): AddFoodResponse =
         executeWithRetry(operationName = "addPersonalMeal", retryTransientErrors = false) { cookie ->
             api.addPersonalMeal(request, cookie)
-        }.also { if (it.code == null || it.code == 0) DiaryUpdateEvents.notifyDiaryUpdated() }
+        }.also {
+            if (it.code == null || it.code == 0 || it.code == 200) {
+                invalidateDiaryCache(request.get("date")?.takeIf { el -> !el.isJsonNull }?.asString?.takeIf { s -> s.isNotBlank() })
+                DiaryUpdateEvents.notifyDiaryUpdated()
+            }
+        }
 
     suspend fun editPersonalMealEntry(oldEntryId: String, request: com.google.gson.JsonObject): com.example.kthealthsync.domain.model.DiaryEditResult {
         require(oldEntryId.isNotBlank()) { "Missing diary entry ID" }
@@ -531,11 +622,13 @@ class KalorickeRepository(
 
         val serverResults = try {
             executeWithRetry(operationName = "searchFood") { cookieParam ->
-                api.searchFood(
+                val effectiveCookie = com.example.kthealthsync.domain.model.SearchLocale.cookie(cookieParam, language)
+                val resp = api.searchFood(
                     query = query, page = page,
-                    cookie = com.example.kthealthsync.domain.model.SearchLocale.cookie(cookieParam, language),
+                    cookie = effectiveCookie,
                     language = language?.takeUnless { it == com.example.kthealthsync.domain.model.AppLanguage.AUTO }?.code
-                ).filter { it.id != null }
+                )
+                unwrapAuthenticatedAutocomplete(resp, effectiveCookie)
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -592,13 +685,23 @@ class KalorickeRepository(
     suspend fun addFoodstuff(request: AddFoodRequest): AddFoodResponse {
         return executeWithRetry(operationName = "addFoodstuff", retryTransientErrors = false) { cookieParam ->
             api.addFoodstuff(request, cookieParam)
-        }.also { if (it.code == null || it.code == 0 || it.code == 200) DiaryUpdateEvents.notifyDiaryUpdated() }
+        }.also {
+            if (it.code == null || it.code == 0 || it.code == 200) {
+                invalidateDiaryCache(request.date.takeIf { d -> d.isNotBlank() })
+                DiaryUpdateEvents.notifyDiaryUpdated()
+            }
+        }
     }
 
     suspend fun addCustomFood(request: AddCustomFoodRequest): AddFoodResponse {
         return executeWithRetry(operationName = "addCustomFood", retryTransientErrors = false) { cookieParam ->
             api.addCustomFood(request, cookieParam)
-        }.also { if (it.code == null || it.code == 0 || it.code == 200) DiaryUpdateEvents.notifyDiaryUpdated() }
+        }.also {
+            if (it.code == null || it.code == 0 || it.code == 200) {
+                invalidateDiaryCache(request.date.takeIf { d -> d.isNotBlank() })
+                DiaryUpdateEvents.notifyDiaryUpdated()
+            }
+        }
     }
 
     /**
@@ -703,24 +806,42 @@ class KalorickeRepository(
 
         if (editUnitResp != null && (editUnitResp.code == 0 || editUnitResp.code == null)) {
             DebugLogger.addActionLog("editFoodstuffUnit success for $oldEntryId (multiplier=$multiplierNum, unit=${request.unitGuid})")
-            if ((currentMealTimeId != null && request.diaryTimeGuid != currentMealTimeId) ||
-                (currentDate != null && request.date != currentDate)) {
-                try {
-                    val moveResp = executeWithRetry(operationName = "moveFoodstuffDiary") { cookieParam ->
-                        api.moveFoodstuffDiary(oldEntryId, request.diaryTimeGuid, request.date, cookieParam)
-                    }
-                    DebugLogger.addActionLog("Moved edited entry $oldEntryId to time=${request.diaryTimeGuid}, date=${request.date} (code=${moveResp.code})")
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    DebugLogger.addActionLog("Failed to move edited entry $oldEntryId: ${e.message}")
-                }
+            val needsMove = (currentMealTimeId != null && request.diaryTimeGuid != currentMealTimeId) ||
+                (currentDate != null && request.date != currentDate)
+            if (!needsMove) {
+                invalidateDiaryCache(request.date.takeIf { it.isNotBlank() })
+                DiaryUpdateEvents.notifyDiaryUpdated()
+                return DiaryEditResult.SUCCESS
             }
-            DiaryUpdateEvents.notifyDiaryUpdated()
-            return DiaryEditResult.SUCCESS
+
+            val moveSucceeded = try {
+                val moveResp = executeWithRetry(operationName = "moveFoodstuffDiary") { cookieParam ->
+                    api.moveFoodstuffDiary(oldEntryId, request.diaryTimeGuid, request.date, cookieParam)
+                }
+                val ok = moveResp.code == 0 || moveResp.code == null
+                DebugLogger.addActionLog("Moved edited entry $oldEntryId to time=${request.diaryTimeGuid}, date=${request.date} (code=${moveResp.code}, ok=$ok)")
+                ok
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                DebugLogger.addActionLog("Failed to move edited entry $oldEntryId: ${e.message}")
+                false
+            }
+
+            if (moveSucceeded) {
+                invalidateDiaryCache(request.date.takeIf { it.isNotBlank() })
+                if (!currentDate.isNullOrBlank()) invalidateDiaryCache(currentDate)
+                DiaryUpdateEvents.notifyDiaryUpdated()
+                return DiaryEditResult.SUCCESS
+            }
+            DebugLogger.addActionLog("Move after editFoodstuffUnit failed, falling back to add+delete replacement")
+        } else {
+            DebugLogger.addActionLog("editFoodstuffUnit rejected or failed, falling back to add+delete replacement")
         }
 
-        // Fallback: if in-place edit was rejected by KT, fallback to add+delete replacement
-        DebugLogger.addActionLog("editFoodstuffUnit rejected or failed, falling back to add+delete replacement")
+        // Fallback: if in-place edit or subsequent move was rejected by KT, replace via add+delete
+        if (request.guid.isBlank() && request.url.isBlank()) {
+            return DiaryEditResult.ADD_FAILED
+        }
         val response = addFoodstuff(request)
         if (response.code != 0) return DiaryEditResult.ADD_FAILED
         return if (deleteDiaryEntries(setOf(oldEntryId)).isSuccess) {
@@ -817,30 +938,10 @@ class KalorickeRepository(
                 DebugLogger.addActionLog("[$operationName] Attempt $attempt/$maxRetries failed (code=$code): $errorMsg")
 
                 if (isAuthError) {
-                    val email = prefs.emailFlow.first()
-                    val passHash = prefs.passwordHashFlow.first()
-                    if (email.isNotEmpty() && passHash.isNotEmpty()) {
-                        DebugLogger.addActionLog("[$operationName] 302/401 received. Attempting auto-login...")
-                        try {
-                            val loginResp = api.login(LoginRequest(email, passHash))
-                            if (loginResp.isSuccessful && loginResp.body()?.code == 0) {
-                                val jsessionCookie = loginResp.headers().values("Set-Cookie").firstOrNull { it.contains("JSESSIONID") }
-                                if (jsessionCookie != null) {
-                                    val newCookie = jsessionCookie.substringBefore(";")
-                                    prefs.saveCookie(newCookie)
-                                    currentCookie = newCookie
-                                    DebugLogger.addActionLog("[$operationName] Auto-login successful, retrying immediately...")
-                                    continue
-                                }
-                            } else {
-                                DebugLogger.addActionLog("[$operationName] Auto-login failed: HTTP ${loginResp.code()}")
-                            }
-                        } catch (loginEx: Exception) {
-                            if (loginEx is CancellationException) throw loginEx
-                            DebugLogger.addActionLog("[$operationName] Auto-login request error: ${loginEx.message}")
-                        }
-                    } else {
-                        DebugLogger.addActionLog("[$operationName] 302/401 received but no credentials saved for auto-login.")
+                    val newCookie = refreshSession(currentCookie, operationName)
+                    if (newCookie != null) {
+                        currentCookie = newCookie
+                        continue
                     }
                 }
 

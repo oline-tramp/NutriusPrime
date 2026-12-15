@@ -149,7 +149,7 @@ class KalorickeIntegrationTest {
         }
 
         try {
-            val freq = api.getFrequentFoodstuff(0, 50, cookie)
+            val freq = api.getFrequentFoodstuff(0, 50, cookie).body().orEmpty()
             val matchingFreq = freq.filter { (it.title ?: "").contains("citrul", ignoreCase = true) || (it.title ?: "").contains("malat", ignoreCase = true) }
             println(">>> Matching frequent items: ${matchingFreq.map { "${it.title} (url=${it.url})" }}")
         } catch (e: Exception) {
@@ -188,7 +188,7 @@ class KalorickeIntegrationTest {
                     val title = f.title ?: f.name ?: f.nazev
                     if (!title.isNullOrBlank()) {
                         try {
-                            val search = api.searchFood(title, 0, cookie)
+                            val search = api.searchFood(title, 0, cookie).body().orEmpty()
                             itemUrl = search.firstOrNull()?.url
                             println("  -> from searchFood: url=$itemUrl")
                         } catch (e: Exception) {
@@ -224,7 +224,7 @@ class KalorickeIntegrationTest {
         val client = okhttp3.OkHttpClient()
         for (barcode in testBarcodes) {
             try {
-                val results = api.searchFood(barcode, 0, cookie)
+                val results = api.searchFood(barcode, 0, cookie).body().orEmpty()
                 println("KT Barcode $barcode search result count: ${results.size}")
                 results.forEach { item ->
                     println("  -> KT found: id=${item.id}, title=${item.title}, unit=${item.unit}")
@@ -244,7 +244,7 @@ class KalorickeIntegrationTest {
                         val name = match?.groupValues?.get(1)
                         println("  -> OFF product_name: $name")
                         if (!name.isNullOrBlank()) {
-                            val ktResults = api.searchFood(name, 0, cookie)
+                            val ktResults = api.searchFood(name, 0, cookie).body().orEmpty()
                             println("  -> Searching KT by OFF name '$name': count=${ktResults.size}")
                             ktResults.take(3).forEach {
                                 println("     -> KT match: ${it.title} (${it.id})")

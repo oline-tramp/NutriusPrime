@@ -78,6 +78,9 @@ object FoodHtmlParser {
         if (lowerUrl.startsWith("ovoce")) {
             return FoodCategory.FRUIT
         }
+        if (lowerUrl.startsWith("alkoholicke-napoje")) {
+            return FoodCategory.OTHER
+        }
         if (lowerUrl.contains("napoj")) {
             return FoodCategory.BEVERAGE
         }

@@ -17,14 +17,15 @@ class SyncWorker(
 ) : CoroutineWorker(context, workerParams) {
 
     override suspend fun doWork(): Result {
-        val prefs = PreferencesManager(context)
+        val app = applicationContext as? NutriusApplication
+        val prefs = app?.preferencesManager ?: PreferencesManager(context)
         val cookie = prefs.cookieFlow.first()
         if (cookie.isEmpty()) {
             DebugLogger.addActionLog("[SyncWorker] No cookie found. Aborting.")
             return Result.failure()
         }
 
-        val hcManager = HealthConnectManager(context)
+        val hcManager = app?.healthConnectManager ?: HealthConnectManager(context)
         if (!hcManager.isAvailable()) {
             DebugLogger.addActionLog("[SyncWorker] Health Connect is not available on this device. Aborting.")
             return Result.failure()
@@ -37,7 +38,7 @@ class SyncWorker(
 
         return try {
             DebugLogger.addActionLog("[SyncWorker] Background sync started.")
-            val repository = KalorickeRepository(prefs = prefs)
+            val repository = app?.repository ?: KalorickeRepository(prefs = prefs)
 
             val yesterday = ZonedDateTime.now().minusDays(1)
             val dateStr = yesterday.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
@@ -51,14 +52,17 @@ class SyncWorker(
                 Result.success()
             } else {
                 DebugLogger.addActionLog("[SyncWorker] Health Connect sync returned false.")
-                Result.retry()
+                if (runAttemptCount >= MAX_RETRY_ATTEMPTS) Result.failure() else Result.retry()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             DebugLogger.addActionLog("[SyncWorker] Error during sync: ${e.message}")
-            e.printStackTrace()
-            Result.retry()
+            if (runAttemptCount >= MAX_RETRY_ATTEMPTS) Result.failure() else Result.retry()
         }
+    }
+
+    companion object {
+        private const val MAX_RETRY_ATTEMPTS = 3
     }
 }

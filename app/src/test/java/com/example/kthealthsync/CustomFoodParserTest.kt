@@ -54,4 +54,17 @@ class CustomFoodParserTest {
         assertNull(parseCustomFoodJson("No json here!"))
         assertNull(parseCustomFoodJson("{not valid json"))
     }
+
+    @Test
+    fun parseStringifiedAndCommaNumbers() {
+        val json = """{"title":"Творог","energy":"120","protein":"18,5","carbs":"3.2","fat":0.5,"fiber":"null"}"""
+        val result = parseCustomFoodJson(json)
+        assertNotNull(result)
+        assertEquals("Творог", result?.title)
+        assertEquals(120.0, result?.energy ?: 0.0, 1e-4)
+        assertEquals(18.5, result?.protein ?: 0.0, 1e-4)
+        assertEquals(3.2, result?.carbs ?: 0.0, 1e-4)
+        assertEquals(0.5, result?.fat ?: 0.0, 1e-4)
+        assertNull(result?.fiber)
+    }
 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +38,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,11 +49,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.Button
@@ -70,7 +75,9 @@ import com.example.kthealthsync.wear.data.WatchDataManager
 import com.example.kthealthsync.wear.data.WatchMealTimeUtils
 import com.example.kthealthsync.wear.data.WatchNutrientParser
 import com.example.kthealthsync.wear.data.WearAddFoodRequest
+import com.example.kthealthsync.wear.data.WearEditFoodRequest
 import com.example.kthealthsync.wear.data.WearFoodItem
+import com.example.kthealthsync.wear.presentation.LocalWearStrings
 import com.example.kthealthsync.wear.presentation.RotaryBus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -85,7 +92,8 @@ internal fun calculateFineStep(currentGrams: Int): Int {
     }
 }
 
-internal fun getGramPresets(selected: Int): List<Int> {
+internal fun getGramPresets(selected: Int, maxGrams: Int = 2000): List<Int> {
+    val upper = maxOf(2000, maxGrams)
     val set = sortedSetOf<Int>()
     // Below 10 by 1 down to 1
     for (i in 1..10) set.add(i)
@@ -96,10 +104,10 @@ internal fun getGramPresets(selected: Int): List<Int> {
     // 500 to 2000 by 100
     for (i in 500..2000 step 100) set.add(i)
     // Offsets around selected value
-    if (selected in 1..2000) set.add(selected)
+    if (selected in 1..upper) set.add(selected)
     for (k in 1..3) {
-        if (selected - k * 50 in 1..2000) set.add(selected - k * 50)
-        if (selected + k * 50 in 1..2000) set.add(selected + k * 50)
+        if (selected - k * 50 in 1..upper) set.add(selected - k * 50)
+        if (selected + k * 50 in 1..upper) set.add(selected + k * 50)
     }
     return set.toList()
 }
@@ -152,26 +160,60 @@ private fun RepeatingButton(
     }
 }
 
+data class EditFoodContext(
+    val entryId: String,
+    val currentMealSlotId: String,
+    val initialGrams: Int,
+    val initialKcal: Int
+)
+
 @Composable
 fun AddFoodScreen(
     food: WearFoodItem,
     dataManager: WatchDataManager,
+    initialMealSlotId: String? = null,
+    editContext: EditFoodContext? = null,
     onSuccess: () -> Unit
 ) {
+    val isEditMode = editContext != null
+    val strings = LocalWearStrings.current
     val listState = rememberScalingLazyListState()
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    val parsedDefault = remember(food.unit) {
-        val p = WatchNutrientParser.parsePortionGrams(food.unit).roundToInt()
-        if (p in 1..2000) p else null
+    val maxGrams = remember(editContext?.initialGrams) {
+        maxOf(2000, editContext?.initialGrams ?: 2000)
+    }
+    val parsedDefault = remember(food.unit, editContext?.initialGrams) {
+        if (editContext != null && editContext.initialGrams > 0) {
+            editContext.initialGrams
+        } else {
+            val p = WatchNutrientParser.parsePortionGrams(food.unit).roundToInt()
+            if (p in 1..2000) p else null
+        }
     }
 
-    var grams by remember(food.id) { mutableIntStateOf(parsedDefault ?: 100) }
-    var userHasModifiedGrams by remember { mutableStateOf(false) }
+    var grams by remember(food.id, editContext?.entryId) { mutableIntStateOf(parsedDefault ?: 100) }
+    var userHasModifiedGrams by remember(food.id, editContext?.entryId) { mutableStateOf(false) }
     var stepMode by remember { mutableIntStateOf(10) }
     var isDrumFocused by remember { mutableStateOf(false) }
     var accumulatedRotaryForGrams by remember { mutableFloatStateOf(0f) }
+
+    val isLiquidDefault = remember(food.unit) {
+        WatchNutrientParser.isLiquidUnit(food.unit)
+    }
+    var baseUnitGuid by remember(food.id, editContext?.entryId) { mutableStateOf("0000000000000001") }
+    var baseUnitTitle by remember(food.id, editContext?.entryId) {
+        mutableStateOf(if (isLiquidDefault) "1 ml" else "1 g")
+    }
+    val unitLabel = remember(baseUnitTitle, strings.unitGram, strings.unitMl) {
+        WatchNutrientParser.resolveUnitLabel(
+            unitStr = baseUnitTitle,
+            gramLabel = strings.unitGram,
+            mlLabel = strings.unitMl
+        )
+    }
 
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress) {
@@ -179,28 +221,36 @@ fun AddFoodScreen(
         }
     }
 
-    LaunchedEffect(food.id) {
-        val apiGrams = dataManager.getFoodDefaultGrams(food.id)
-        if (apiGrams != null && apiGrams in 1..2000 && !userHasModifiedGrams) {
-            grams = apiGrams
+    LaunchedEffect(food.id, editContext?.entryId) {
+        if (food.id.isBlank()) return@LaunchedEffect
+        val defaults = dataManager.getFoodFormDefaults(food.id)
+        if (defaults != null) {
+            defaults.baseUnitGuid?.takeIf { it.isNotBlank() }?.let { baseUnitGuid = it }
+            defaults.baseUnitTitle?.takeIf { it.isNotBlank() }?.let { baseUnitTitle = it }
+            val apiGrams = defaults.defaultGrams
+            if (!isEditMode && apiGrams != null && apiGrams in 1..2000 && !userHasModifiedGrams) {
+                grams = apiGrams
+            }
         }
     }
 
-    val unitLabel = remember(food.unit) {
-        if (food.unit?.contains(Regex("ml|мл| l| л", RegexOption.IGNORE_CASE)) == true) "мл" else "г"
-    }
-
-    var selectedSlotIndex by remember {
-        val initialSlot = WatchMealTimeUtils.getCurrentMealSlot()
-        val index = WatchMealTimeUtils.MEAL_SLOTS.indexOfFirst { it.id == initialSlot.id }.coerceAtLeast(0)
-        mutableIntStateOf(index)
+    val effectiveInitialSlotId = editContext?.currentMealSlotId ?: initialMealSlotId
+    var selectedSlotIndex by remember(effectiveInitialSlotId, editContext?.entryId) {
+        val preselected = effectiveInitialSlotId?.let { target ->
+            strings.mealSlots.indexOfFirst { it.id == target }.takeIf { it >= 0 }
+        }
+        mutableIntStateOf(preselected ?: WatchMealTimeUtils.getCurrentMealSlotIndex(strings.mealSlots))
     }
 
     var isSubmitting by remember { mutableStateOf(false) }
     var submitResult by remember { mutableStateOf<Pair<Boolean, String?>?>(null) }
 
-    val baseKcalPer100g = remember(food.energy) {
-        food.energy?.replace(Regex("[^0-9.]"), "")?.toDoubleOrNull()
+    val baseKcalPer100g = remember(food.energy, editContext) {
+        if (editContext != null && editContext.initialGrams > 0) {
+            editContext.initialKcal * 100.0 / editContext.initialGrams.toDouble()
+        } else {
+            WatchNutrientParser.parseEnergyKcal(food.energy)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -212,19 +262,21 @@ fun AddFoodScreen(
         }
     }
 
-    LaunchedEffect(isDrumFocused, stepMode) {
-        RotaryBus.events.collect { delta ->
-            Log.d("AddFoodScreen", "RotaryBus event: delta=$delta, isDrumFocused=$isDrumFocused, stepMode=$stepMode")
-            if (isDrumFocused) {
-                userHasModifiedGrams = true
-                if (delta < 0) {
-                    grams = (grams + stepMode).coerceAtMost(2000)
-                } else if (delta > 0) {
-                    grams = (grams - stepMode).coerceAtLeast(1)
+    LaunchedEffect(lifecycleOwner, isDrumFocused, stepMode, maxGrams) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            RotaryBus.events.collect { delta ->
+                Log.d("AddFoodScreen", "RotaryBus event: delta=$delta, isDrumFocused=$isDrumFocused, stepMode=$stepMode")
+                if (isDrumFocused) {
+                    userHasModifiedGrams = true
+                    if (delta < 0) {
+                        grams = (grams + stepMode).coerceAtMost(maxGrams)
+                    } else if (delta > 0) {
+                        grams = (grams - stepMode).coerceAtLeast(1)
+                    }
+                } else {
+                    val scrollPixels = -delta * 80f
+                    listState.scrollBy(scrollPixels)
                 }
-            } else {
-                val scrollPixels = -delta * 80f
-                listState.scrollBy(scrollPixels)
             }
         }
     }
@@ -251,7 +303,11 @@ fun AddFoodScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = message ?: if (success) "Добавлено!" else "Ошибка",
+                        text = message ?: if (success) {
+                            if (isEditMode) strings.savedSuccess else strings.addedSuccess
+                        } else {
+                            strings.genericError
+                        },
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center
@@ -271,7 +327,7 @@ fun AddFoodScreen(
                             accumulatedRotaryForGrams += event.verticalScrollPixels
                             val threshold = 18f
                             while (accumulatedRotaryForGrams >= threshold) {
-                                grams = (grams + stepMode).coerceAtMost(2000)
+                                grams = (grams + stepMode).coerceAtMost(maxGrams)
                                 accumulatedRotaryForGrams -= threshold
                             }
                             while (accumulatedRotaryForGrams <= -threshold) {
@@ -290,6 +346,8 @@ fun AddFoodScreen(
                 ScalingLazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     state = listState,
+                    autoCentering = null,
+                    contentPadding = PaddingValues(top = 30.dp, bottom = 48.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                 // Title
@@ -301,7 +359,7 @@ fun AddFoodScreen(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp)
                     )
                 }
 
@@ -310,7 +368,7 @@ fun AddFoodScreen(
                     if (baseKcalPer100g != null) {
                         val computed = (baseKcalPer100g * (grams / 100.0)).roundToInt()
                         Text(
-                            text = "≈ $computed ккал",
+                            text = strings.approxKcal(computed),
                             fontSize = 12.sp,
                             color = MaterialTheme.colors.primary,
                             fontWeight = FontWeight.SemiBold
@@ -327,7 +385,7 @@ fun AddFoodScreen(
                 // Step Mode Selector (±1 / ±10)
                 item {
                     Row(
-                        modifier = Modifier.padding(vertical = 2.dp),
+                        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -358,8 +416,9 @@ fun AddFoodScreen(
                 // Fine-tuning Drum Wheel & Stepper (+ / -)
                 item {
                     val step = stepMode
+                    val currentStep by rememberUpdatedState(stepMode)
                     val previousGrams = (grams - step).coerceAtLeast(1)
-                    val nextGrams = (grams + step).coerceAtMost(2000)
+                    val nextGrams = (grams + step).coerceAtMost(maxGrams)
                     var accumulatedDrag by remember { mutableFloatStateOf(0f) }
 
                     Row(
@@ -387,9 +446,9 @@ fun AddFoodScreen(
                         // Alarm-clock style vertical drum picker
                         Column(
                             modifier = Modifier
-                                .width(96.dp)
+                                .widthIn(min = 104.dp)
                                 .padding(horizontal = 4.dp)
-                                .pointerInput(grams, stepMode) {
+                                .pointerInput(maxGrams) {
                                     detectVerticalDragGestures(
                                         onDragStart = { accumulatedDrag = 0f },
                                         onDragEnd = { accumulatedDrag = 0f },
@@ -399,12 +458,13 @@ fun AddFoodScreen(
                                             isDrumFocused = true
                                             accumulatedDrag += dragAmount
                                             val thresholdPx = 16f
+                                            val activeStep = currentStep
                                             while (accumulatedDrag <= -thresholdPx) {
-                                                grams = (grams + stepMode).coerceAtMost(2000)
+                                                grams = (grams + activeStep).coerceAtMost(maxGrams)
                                                 accumulatedDrag += thresholdPx
                                             }
                                             while (accumulatedDrag >= thresholdPx) {
-                                                grams = (grams - stepMode).coerceAtLeast(1)
+                                                grams = (grams - activeStep).coerceAtLeast(1)
                                                 accumulatedDrag -= thresholdPx
                                             }
                                             change.consume()
@@ -427,7 +487,7 @@ fun AddFoodScreen(
 
                             Box(
                                 modifier = Modifier
-                                    .padding(vertical = 1.dp)
+                                    .padding(vertical = 2.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (isDrumFocused) Color(0x3364FFDA) else Color(0x1A64FFDA))
                                     .then(
@@ -442,10 +502,12 @@ fun AddFoodScreen(
                             ) {
                                 Text(
                                     text = "$grams $unitLabel",
-                                    fontSize = 20.sp,
+                                    fontSize = if (grams >= 1000) 17.sp else 20.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colors.primary,
-                                    textAlign = TextAlign.Center
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
 
@@ -468,12 +530,12 @@ fun AddFoodScreen(
                             onSingleClick = {
                                 userHasModifiedGrams = true
                                 isDrumFocused = true
-                                grams = (grams + stepMode).coerceAtMost(2000)
+                                grams = (grams + stepMode).coerceAtMost(maxGrams)
                             },
                             onRepeatStep = {
                                 userHasModifiedGrams = true
                                 val next = if (grams % 50 == 0) grams + 50 else ((grams / 50) + 1) * 50
-                                grams = next.coerceAtMost(2000)
+                                grams = next.coerceAtMost(maxGrams)
                             }
                         )
                     }
@@ -481,7 +543,7 @@ fun AddFoodScreen(
 
                 // Horizontal scrollable quick preset chips
                 item {
-                    val presetList = remember(grams) { getGramPresets(grams) }
+                    val presetList = remember(grams, maxGrams) { getGramPresets(grams, maxGrams) }
                     val rowState = rememberLazyListState()
 
                     LaunchedEffect(grams) {
@@ -523,8 +585,8 @@ fun AddFoodScreen(
 
                 // Meal slot selector (Tap to cycle)
                 item {
-                    val slots = WatchMealTimeUtils.MEAL_SLOTS
-                    val currentSlot = slots[selectedSlotIndex]
+                    val slots = strings.mealSlots
+                    val currentSlot = slots[selectedSlotIndex.coerceIn(slots.indices)]
                     Chip(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -534,14 +596,15 @@ fun AddFoodScreen(
                         },
                         label = {
                             Text(
-                                text = "Приём: ${currentSlot.name}",
+                                text = strings.mealLabel(currentSlot.name),
                                 fontSize = 12.sp,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         secondaryLabel = {
                             Text(
-                                text = "Нажмите для смены",
+                                text = strings.tapToChange,
                                 fontSize = 10.sp,
                                 color = Color.Gray
                             )
@@ -550,9 +613,11 @@ fun AddFoodScreen(
                     )
                 }
 
-                // Confirm / Add Button
+                // Confirm / Add or Save Button
                 item {
-                    val currentSlot = WatchMealTimeUtils.MEAL_SLOTS[selectedSlotIndex]
+                    val slots = strings.mealSlots
+                    val currentSlot = slots[selectedSlotIndex.coerceIn(slots.indices)]
+                    val buttonLabel = if (isEditMode) strings.saveButton else strings.addButton
                     Button(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -561,20 +626,46 @@ fun AddFoodScreen(
                             if (isSubmitting) return@Button
                             isSubmitting = true
                             scope.launch {
-                                val req = WearAddFoodRequest(
-                                    guid = food.id,
-                                    title = food.title,
-                                    multiplier = grams.toString(),
-                                    diaryTimeGuid = currentSlot.id,
-                                    date = WatchMealTimeUtils.getTodayDateString(),
-                                    unitGuid = "0000000000000001",
-                                    url = food.url.orEmpty()
-                                )
-                                val res = dataManager.addFood(req)
+                                val (success, message) = if (editContext != null) {
+                                    val isLiquid = WatchNutrientParser.isLiquidUnit(baseUnitTitle)
+                                    val optimisticUnitText = "$grams ${if (isLiquid) "ml" else "g"}"
+                                    val req = WearEditFoodRequest(
+                                        entryId = editContext.entryId,
+                                        foodGuid = food.id,
+                                        title = food.title,
+                                        url = food.url.orEmpty(),
+                                        multiplier = grams.toString(),
+                                        unitGuid = baseUnitGuid,
+                                        unitTitle = baseUnitTitle,
+                                        currentMealSlotId = editContext.currentMealSlotId,
+                                        targetMealSlotId = currentSlot.id,
+                                        date = WatchMealTimeUtils.getTodayDateString()
+                                    )
+                                    val res = dataManager.editFoodEntry(
+                                        request = req,
+                                        optimisticGrams = grams,
+                                        optimisticUnitText = optimisticUnitText,
+                                        targetMealTitle = currentSlot.name
+                                    )
+                                    res.success to res.message
+                                } else {
+                                    val req = WearAddFoodRequest(
+                                        guid = food.id,
+                                        title = food.title,
+                                        multiplier = grams.toString(),
+                                        diaryTimeGuid = currentSlot.id,
+                                        date = WatchMealTimeUtils.getTodayDateString(),
+                                        unitGuid = baseUnitGuid,
+                                        unitTitle = baseUnitTitle,
+                                        url = food.url.orEmpty()
+                                    )
+                                    val res = dataManager.addFood(req)
+                                    res.success to res.message
+                                }
                                 isSubmitting = false
-                                submitResult = Pair(res.success, res.message)
-                                if (res.success) {
-                                    delay(1400)
+                                submitResult = Pair(success, message)
+                                if (success) {
+                                    delay(1200)
                                     onSuccess()
                                 } else {
                                     delay(2000)
@@ -592,10 +683,10 @@ fun AddFoodScreen(
                             )
                         } else {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Check, contentDescription = "Add")
+                                Icon(Icons.Default.Check, contentDescription = buttonLabel)
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Добавить",
+                                    text = buttonLabel,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
                                 )

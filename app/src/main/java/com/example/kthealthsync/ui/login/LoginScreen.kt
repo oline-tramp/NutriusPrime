@@ -41,7 +41,7 @@ fun LoginScreen(
         val savedHash = prefs.passwordHashFlow.first()
         if (savedEmail.isNotEmpty() && savedHash.isNotEmpty()) {
             email = savedEmail
-            DebugLogger.addActionLog("LoginScreen opened: found saved credentials for $savedEmail")
+            DebugLogger.addActionLog("LoginScreen opened: found saved credentials.")
         } else {
             DebugLogger.addActionLog("LoginScreen opened: no saved credentials found.")
         }
@@ -62,6 +62,8 @@ fun LoginScreen(
         Column(
             modifier = Modifier
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),

@@ -95,11 +95,16 @@ fun SearchScreen(
 
     LaunchedEffect(Unit) {
         if (initialBarcode.isNullOrBlank()) {
-            kotlinx.coroutines.delay(100)
+            withFrameNanos { }
             try {
                 focusRequester.requestFocus()
-                keyboardController?.show()
             } catch (_: Exception) {}
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            keyboardController?.hide()
         }
     }
 
@@ -141,6 +146,7 @@ fun SearchScreen(
                 title = { Text(strings.searchPlaceholder.removeSuffix("...")) },
                 navigationIcon = {
                     IconButton(onClick = {
+                        keyboardController?.hide()
                         draftModel.select(null)
                         viewModel.clearSearch()
                         onBack()
@@ -160,6 +166,8 @@ fun SearchScreen(
         Column(
             modifier = Modifier
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
                 .fillMaxSize()
                 .padding(16.dp)
         ) {
@@ -251,10 +259,13 @@ fun SearchScreen(
             if (isSearching || (isFetchingDefaults && query.length < 3)) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
             } else {
-                val listToShow = if (query.length >= 3) {
-                    results
-                } else {
-                    if (selectedTab == 0) frequentItems else (favoriteItems + myMeals).distinctBy { it.id }
+                val listToShow = remember(query, results, selectedTab, frequentItems, favoriteItems, myMeals) {
+                    val raw = if (query.length >= 3) {
+                        results
+                    } else {
+                        if (selectedTab == 0) frequentItems else favoriteItems + myMeals
+                    }
+                    raw.distinctBy { foodItemKey(it) }
                 }
 
                 if (query.length < 3) {
@@ -271,7 +282,7 @@ fun SearchScreen(
                 }
 
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    items(listToShow) { item ->
+                    items(items = listToShow, key = { foodItemKey(it) }) { item ->
                         FoodListItem(item = item) {
                             selectedItem = item
                             showAddDialog = true
@@ -334,6 +345,7 @@ fun SearchScreen(
             viewModel = viewModel,
             onDismiss = { showAddDialog = false },
             onSuccess = { info ->
+                keyboardController?.hide()
                 showAddDialog = false
                 draftSelection?.let { draftModel.remove(it.id) }
                 viewModel.clearSearch()
@@ -357,6 +369,7 @@ fun SearchScreen(
             viewModel = viewModel,
             onDismiss = { showCreateCustomDialog = false },
             onSuccess = { info ->
+                keyboardController?.hide()
                 showCreateCustomDialog = false
                 viewModel.clearSearch()
                 onFoodAdded(info)
@@ -364,6 +377,11 @@ fun SearchScreen(
         )
     }
 }
+
+private fun foodItemKey(item: AutocompleteResponseItem): String =
+    item.id?.takeIf { it.isNotBlank() }
+        ?: item.url?.takeIf { it.isNotBlank() }
+        ?: "${item.title.orEmpty()}_${item.value.orEmpty()}_${item.unit.orEmpty()}"
 
 @Composable
 fun FoodListItem(item: AutocompleteResponseItem, onClick: () -> Unit) {

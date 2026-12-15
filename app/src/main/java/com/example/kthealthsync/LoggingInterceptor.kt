@@ -4,7 +4,9 @@ import okhttp3.Headers
 import okhttp3.Interceptor
 import okhttp3.Response
 
-class LoggingInterceptor : Interceptor {
+class LoggingInterceptor(
+    private val captureResponseBody: Boolean = true
+) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val requestHeaders = safeHeaders(request.headers)
@@ -16,7 +18,7 @@ class LoggingInterceptor : Interceptor {
                 requestHeaders = requestHeaders,
                 responseCode = response.code,
                 responseHeaders = safeHeaders(response.headers),
-                responseBody = response.peekBody(1000).string()
+                responseBody = if (captureResponseBody) response.peekBody(1000).string() else "[OMITTED IN RELEASE]"
             )
             return response
         } catch (e: Exception) {

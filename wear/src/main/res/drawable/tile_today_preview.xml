@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="200dp"
+    android:height="200dp"
+    android:viewportWidth="200"
+    android:viewportHeight="200">
+
+    <!-- Circular AMOLED black dial -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M100,0 A100,100 0 1,1 99.9,0 Z" />
+
+    <!-- 270-degree track arc (radius 86, center 100,100: from 135 deg (39.2,160.8) clockwise to 45 deg (160.8,160.8)) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF23252A"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:pathData="M39.2,160.8 A86,86 0 1,1 160.8,160.8" />
+
+    <!-- Emerald progress arc (~65% filled) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF10B981"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:pathData="M39.2,160.8 A86,86 0 1,1 174.5,57.0" />
+
+    <!-- Stylized kcal primary counter bar -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M68,54 h64 a7,7 0 0,1 7,7 v2 a7,7 0 0,1 -7,7 h-64 a7,7 0 0,1 -7,-7 v-2 a7,7 0 0,1 7,-7 z" />
+    <!-- Subtitle pill -->
+    <path
+        android:fillColor="#FF10B981"
+        android:pathData="M82,78 h36 a3,3 0 0,1 3,3 v0 a3,3 0 0,1 -3,3 h-36 a3,3 0 0,1 -3,-3 v0 a3,3 0 0,1 3,-3 z" />
+
+    <!-- 3 macro bars (Protein coral, Fat yellow, Carbs blue) -->
+    <path
+        android:fillColor="#FF23252A"
+        android:pathData="M42,106 h32 a3,3 0 0,1 3,3 v0 a3,3 0 0,1 -3,3 h-32 a3,3 0 0,1 -3,-3 v0 a3,3 0 0,1 3,-3 z" />
+    <path
+        android:fillColor="#FFE57373"
+        android:pathData="M42,106 h22 a3,3 0 0,1 3,3 v0 a3,3 0 0,1 -3,3 h-22 a3,3 0 0,1 -3,-3 v0 a3,3 0 0,1 3,-3 z" />
+
+    <path
+        android:fillColor="#FF23252A"
+        android:pathData="M84,106 h32 a3,3 0 0,1 3,3 v0 a3,3 0 0,1 -3,3 h-32 a3,3 0 0,1 -3,-3 v0 a3,3 0 0,1 3,-3 z" />
+    <path
+        android:fillColor="#FFFFD54F"
+        android:pathData="M84,106 h18 a3,3 0 0,1 3,3 v0 a3,3 0 0,1 -3,3 h-18 a3,3 0 0,1 -3,-3 v0 a3,3 0 0,1 3,-3 z" />
+
+    <path
+        android:fillColor="#FF23252A"
+        android:pathData="M126,106 h32 a3,3 0 0,1 3,3 v0 a3,3 0 0,1 -3,3 h-32 a3,3 0 0,1 -3,-3 v0 a3,3 0 0,1 3,-3 z" />
+    <path
+        android:fillColor="#FF64B5F6"
+        android:pathData="M126,106 h26 a3,3 0 0,1 3,3 v0 a3,3 0 0,1 -3,3 h-26 a3,3 0 0,1 -3,-3 v0 a3,3 0 0,1 3,-3 z" />
+
+    <!-- Bottom + Add pill -->
+    <path
+        android:fillColor="#FF10B981"
+        android:pathData="M74,136 h52 a14,14 0 0,1 14,14 v0 a14,14 0 0,1 -14,14 h-52 a14,14 0 0,1 -14,-14 v0 a14,14 0 0,1 14,-14 z" />
+    <!-- Plus icon inside pill -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M98,143 h4 v14 h-4 z M93,148 h14 v4 h-14 z" />
+</vector>

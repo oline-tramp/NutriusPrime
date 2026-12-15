@@ -209,4 +209,23 @@ class HydrationCalculatorTest {
         assertEquals(250.0, HydrationCalculator.parseLiquidVolumeMl(customDrink, FoodCategory.BEVERAGE), 0.01)
         assertEquals(0.0, HydrationCalculator.parseLiquidVolumeMl(customDrink, FoodCategory.OTHER), 0.01)
     }
+
+    @Test
+    fun testCompositeRecipeResolvesBeverageIngredientIndependently() {
+        val oats = Foodstuff(guid = "oats", title = "Oat flakes", unit = "120 x 1 g")
+        val milk = Foodstuff(guid = "milk", title = "Long life milk 1,5% Miil", unit = "250 x 1 ml")
+        val recipe = Foodstuff(
+            guid = "recipe-1",
+            title = "Oatmeal with milk",
+            isRecipe = true,
+            components = listOf(oats, milk)
+        )
+        val categories = mapOf(
+            "recipe-1" to FoodCategory.OTHER,
+            "oats" to FoodCategory.OTHER,
+            "milk" to FoodCategory.BEVERAGE
+        )
+        val volume = HydrationCalculator.parseLiquidVolumeMl(recipe) { categories[it.guid] }
+        assertEquals(250.0, volume, 0.01)
+    }
 }
