@@ -96,6 +96,11 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+    private val _togglingFavoriteIds = MutableStateFlow<Set<String>>(emptySet())
+    val togglingFavoriteIds: StateFlow<Set<String>> = _togglingFavoriteIds.asStateFlow()
+
+    private val pendingFavoriteHints = java.util.concurrent.ConcurrentHashMap<String, AutocompleteResponseItem>()
+
     val nutrientGoals: StateFlow<NutrientGoals> = prefs.nutrientGoalsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
@@ -115,6 +120,73 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             prefs.resolvedLanguageFlow.distinctUntilChanged().collect { language ->
                 if (previous != null && previous != language) onQueryChange(_query.value)
                 previous = language
+            }
+        }
+        viewModelScope.launch {
+            com.example.kthealthsync.data.repository.FavoriteUpdateEvents.events.collect { event ->
+                val hint = pendingFavoriteHints.remove(event.guid)
+                val applied = applyFavoriteStateLocally(event.guid, event.isFavorite, hint)
+                if (event.isFavorite && !applied) {
+                    try {
+                        val freshFavorites = repository.getFavoriteFoodstuff(page = 0, limit = 10)
+                        val existing = _favoriteItems.value
+                        val freshIds = freshFavorites.mapNotNull { it.id }.toSet()
+                        _favoriteItems.value = freshFavorites + existing.filter { it.id != null && it.id !in freshIds }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        DebugLogger.addActionLog("Refresh favorites after update failed: ${e.message}")
+                    }
+                }
+                syncWatchFavorites()
+            }
+        }
+    }
+
+    private fun applyFavoriteStateLocally(
+        guid: String,
+        isFavorite: Boolean,
+        itemHint: AutocompleteResponseItem? = null
+    ): Boolean {
+        _results.value = _results.value.map { item ->
+            if (item.id == guid) item.copy(favorite = isFavorite) else item
+        }
+        _frequentItems.value = _frequentItems.value.map { item ->
+            if (item.id == guid) item.copy(favorite = isFavorite) else item
+        }
+        return if (isFavorite) {
+            val currentFavs = _favoriteItems.value
+            if (currentFavs.any { it.id == guid }) {
+                _favoriteItems.value = currentFavs.map { item ->
+                    if (item.id == guid) item.copy(favorite = true) else item
+                }
+                true
+            } else {
+                val resolved = itemHint
+                    ?: _results.value.firstOrNull { it.id == guid }
+                    ?: _frequentItems.value.firstOrNull { it.id == guid }
+                if (resolved != null) {
+                    _favoriteItems.value = listOf(resolved.copy(favorite = true)) + currentFavs
+                    true
+                } else {
+                    false
+                }
+            }
+        } else {
+            _favoriteItems.value = _favoriteItems.value.filterNot { it.id == guid }
+            true
+        }
+    }
+
+    private fun syncWatchFavorites() {
+        viewModelScope.launch {
+            val combined = (_favoriteItems.value + _frequentItems.value).distinctBy { it.id }
+            val cookie = prefs.cookieFlow.first()
+            if (cookie.isNotBlank() && combined.isNotEmpty()) {
+                try {
+                    val wearSync = (getApplication<Application>() as? com.example.kthealthsync.NutriusApplication)?.wearSyncManager
+                        ?: com.example.kthealthsync.wear.WearSyncManager(getApplication(), prefs)
+                    wearSync.syncDataToWatch(cookie, combined)
+                } catch (_: Exception) {}
             }
         }
     }
@@ -140,15 +212,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                     _canLoadMoreFavorites.value = false
                 }
 
-                val combined = (frequent + favorites).distinctBy { it.id }
-                val cookie = prefs.cookieFlow.first()
-                if (cookie.isNotBlank() && combined.isNotEmpty()) {
-                    try {
-                        val wearSync = (getApplication<Application>() as? com.example.kthealthsync.NutriusApplication)?.wearSyncManager
-                            ?: com.example.kthealthsync.wear.WearSyncManager(getApplication(), prefs)
-                        wearSync.syncDataToWatch(cookie, combined)
-                    } catch (_: Exception) {}
-                }
+                syncWatchFavorites()
 
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -328,6 +392,29 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
 
     suspend fun addCustomFood(request: AddCustomFoodRequest): AddFoodResponse {
         return repository.addCustomFood(request)
+    }
+
+    suspend fun toggleFavorite(
+        item: AutocompleteResponseItem,
+        currentFavorite: Boolean = item.favorite == true
+    ): Result<Boolean>? {
+        val guid = item.id?.takeIf { item.canToggleFavorite() }
+            ?: return Result.failure(IllegalArgumentException("Item cannot be favorited"))
+        if (guid in _togglingFavoriteIds.value) return null
+
+        val targetFavorite = !currentFavorite
+        _togglingFavoriteIds.value = _togglingFavoriteIds.value + guid
+        pendingFavoriteHints[guid] = item
+        return try {
+            val result = repository.setFoodFavorite(guid, targetFavorite)
+            if (result.isSuccess) {
+                applyFavoriteStateLocally(guid, targetFavorite, itemHint = item)
+            }
+            result
+        } finally {
+            pendingFavoriteHints.remove(guid)
+            _togglingFavoriteIds.value = _togglingFavoriteIds.value - guid
+        }
     }
 
     private val nanoClient by lazy { com.example.kthealthsync.data.nano.NanoDraftClient() }

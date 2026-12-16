@@ -2,6 +2,7 @@ package com.example.kthealthsync.ui.dashboard
 
 import android.app.DatePickerDialog
 import android.content.DialogInterface
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -17,6 +18,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -167,6 +170,9 @@ fun EditFoodDialog(
     val isCustomFood = !isPersonalMealCandidate && (rawCandidateGuid.isBlank() || rawCandidateGuid == "0") && food.url.isNullOrBlank()
     var isMacroEditExpanded by remember(food) { mutableStateOf(isCustomFood) }
     var personalMealForm by remember { mutableStateOf<PersonalMealForm?>(null) }
+    var isFavorite by remember(food) { mutableStateOf<Boolean?>(null) }
+    var isTogglingFavorite by remember(food) { mutableStateOf(false) }
+    var resolvedFavoriteGuid by remember(food) { mutableStateOf<String?>(null) }
 
     var activeEditingField by remember { mutableStateOf<String?>(null) }
     var baseAmount by remember { mutableStateOf<Double?>(null) }
@@ -293,6 +299,9 @@ fun EditFoodDialog(
             throw IllegalStateException("Food form returned no unit options")
         }
         unitOptions = opts
+        resolvedFavoriteGuid = res.data?.guid?.takeIf { it.isNotBlank() && it != "0" }
+            ?: guid.takeIf { it.isNotBlank() && it != "0" }
+        isFavorite = res.data?.favorite ?: false
 
         val (matchedOpt, matchedAmount) = FoodPortionUtils.matchUnitOption(
             parsed = parsedInit,
@@ -483,25 +492,80 @@ fun EditFoodDialog(
             (saltText.isBlank() || (saltVal != null && saltVal in 0.0..maxVal))
     )
 
+    val canToggleFavorite = !isLoadingOptions &&
+        !isCustomFood &&
+        personalMealForm == null &&
+        resolvedFavoriteGuid != null &&
+        isFavorite != null
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column {
-                Text(
-                    text = if (isClone) strings.cloneTitle else strings.editTitle,
-                    fontSize = 13.sp,
-                    color = if (isClone) Color(0xFF81C784) else MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isClone) strings.cloneTitle else strings.editTitle,
+                        fontSize = 13.sp,
+                        color = if (isClone) Color(0xFF81C784) else MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (canToggleFavorite) {
+                    val favGuid = resolvedFavoriteGuid!!
+                    val favNow = isFavorite == true
+                    IconButton(
+                        onClick = {
+                            if (!isTogglingFavorite) {
+                                coroutineScope.launch {
+                                    isTogglingFavorite = true
+                                    try {
+                                        val targetFav = !favNow
+                                        viewModel.setFoodFavorite(favGuid, targetFav)
+                                            .onSuccess { nowFav ->
+                                                isFavorite = nowFav
+                                                Toast.makeText(
+                                                    context,
+                                                    if (nowFav) strings.addedToFavorites else strings.removedFromFavorites,
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                            .onFailure {
+                                                Toast.makeText(context, strings.favoriteUpdateError, Toast.LENGTH_SHORT).show()
+                                            }
+                                    } finally {
+                                        isTogglingFavorite = false
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !isTogglingFavorite
+                    ) {
+                        if (isTogglingFavorite) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (favNow) Icons.Default.Star else Icons.Default.StarBorder,
+                                contentDescription = if (favNow) strings.removeFromFavorites else strings.addToFavorites,
+                                tint = if (favNow) Color(0xFFFFC107) else Color(0xFF888888)
+                            )
+                        }
+                    }
+                }
             }
         },
         text = {

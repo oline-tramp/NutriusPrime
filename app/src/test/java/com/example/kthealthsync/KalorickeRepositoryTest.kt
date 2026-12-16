@@ -649,6 +649,98 @@ class KalorickeRepositoryTest {
         assertEquals(1, loginCount.get())
     }
 
+    @Test fun setFoodFavoriteAddAndRemoveCallEndpointsAndNotify() = runTest {
+        prefs.saveCookie("JSESSIONID=valid")
+        val repo = repository { method, args ->
+            when (method) {
+                "addFavoriteFoodstuff" -> {
+                    assertEquals("food-123", args[0])
+                    assertEquals("JSESSIONID=valid", args[1])
+                    retrofit2.Response.success("".toResponseBody())
+                }
+                "removeFavoriteFoodstuff" -> {
+                    assertEquals("food-123", args[0])
+                    assertEquals("JSESSIONID=valid", args[1])
+                    retrofit2.Response.success("""{"code":0,"message":null}""".toResponseBody())
+                }
+                else -> error(method)
+            }
+        }
+
+        val addResult = repo.setFoodFavorite("food-123", true)
+        assertTrue(addResult.isSuccess)
+        assertEquals(true, addResult.getOrNull())
+
+        val removeResult = repo.setFoodFavorite("food-123", false)
+        assertTrue(removeResult.isSuccess)
+        assertEquals(false, removeResult.getOrNull())
+        assertEquals(listOf("addFavoriteFoodstuff", "removeFavoriteFoodstuff"), calls)
+    }
+
+    @Test fun setFoodFavoriteRefreshesSessionOnAnonymousCookie() = runTest {
+        prefs.saveCookie("JSESSIONID=expired")
+        prefs.emailFlow.value = "test@example.test"
+        prefs.passwordHashFlow.value = "test-hash"
+        var attempts = 0
+        val repo = repository { method, args ->
+            when (method) {
+                "addFavoriteFoodstuff" -> {
+                    if (++attempts == 1) {
+                        assertEquals("JSESSIONID=expired", args[1])
+                        retrofit2.Response.success(
+                            "".toResponseBody(),
+                            Headers.headersOf("Set-Cookie", "JSESSIONID=anon-new; Path=/")
+                        )
+                    } else {
+                        assertEquals("JSESSIONID=fresh", args[1])
+                        retrofit2.Response.success("""{"code":0}""".toResponseBody())
+                    }
+                }
+                "login" -> retrofit2.Response.success(
+                    LoginResponse(0, null),
+                    Headers.headersOf("Set-Cookie", "JSESSIONID=fresh; Path=/")
+                )
+                else -> error(method)
+            }
+        }
+
+        val result = repo.setFoodFavorite("food-999", true)
+        assertTrue(result.isSuccess)
+        assertEquals(true, result.getOrNull())
+        assertEquals(listOf("addFavoriteFoodstuff", "login", "addFavoriteFoodstuff"), calls)
+    }
+
+    @Test fun setFoodFavoriteRejectsInvalidGuidAndApiErrorCode() = runTest {
+        val repo = repository { method, _ ->
+            when (method) {
+                "addFavoriteFoodstuff" -> retrofit2.Response.success(
+                    """{"code":5,"message":"Not allowed"}""".toResponseBody()
+                )
+                else -> error(method)
+            }
+        }
+
+        assertTrue(repo.setFoodFavorite("", true).isFailure)
+        assertTrue(repo.setFoodFavorite("0", true).isFailure)
+        val err = repo.setFoodFavorite("food-1", true)
+        assertTrue(err.isFailure)
+        assertEquals("Not allowed", err.exceptionOrNull()?.message)
+    }
+
+    @Test fun canToggleFavoriteFiltersOutMealsAndCustomIds() {
+        val standard = AutocompleteResponseItem("abc", "Milk", "milk", "ml", true, "46", false, false, "foodstuff")
+        val legacy = AutocompleteResponseItem("def", "Water", "water", "ml", true, "0", true, false, null)
+        val meal = AutocompleteResponseItem("m1", "My Bowl", null, "g", false, null, true, false, "meal")
+        val custom = AutocompleteResponseItem("0", "Custom", null, "g", false, "100", false, false, "foodstuff")
+        val noId = AutocompleteResponseItem("", "Blank", null, "g", false, "100", false, false, "foodstuff")
+
+        assertTrue(standard.canToggleFavorite())
+        assertTrue(legacy.canToggleFavorite())
+        assertFalse(meal.canToggleFavorite())
+        assertFalse(custom.canToggleFavorite())
+        assertFalse(noId.canToggleFavorite())
+    }
+
     private class MemoryPreferences : RepositoryPreferences {
         override val cookieFlow = MutableStateFlow("JSESSIONID=test")
         override val emailFlow = MutableStateFlow("")

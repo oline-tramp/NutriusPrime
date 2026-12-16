@@ -552,6 +552,63 @@ class KalorickeRepository(
         }
     }
 
+    suspend fun setFoodFavorite(guid: String, favorite: Boolean): Result<Boolean> {
+        val cleanGuid = guid.trim()
+        if (cleanGuid.isEmpty() || cleanGuid == "0") {
+            return Result.failure(IllegalArgumentException("Invalid food GUID"))
+        }
+        val cookie = getCookie()
+        if (cookie.isEmpty()) {
+            return Result.failure(IllegalStateException("Not logged in"))
+        }
+        val opName = if (favorite) "addFavoriteFoodstuff" else "removeFavoriteFoodstuff"
+        return try {
+            executeWithRetry(operationName = opName, retryTransientErrors = false) { cookieParam ->
+                val resp = if (favorite) {
+                    api.addFavoriteFoodstuff(guid = cleanGuid, cookie = cookieParam)
+                } else {
+                    api.removeFavoriteFoodstuff(guid = cleanGuid, cookie = cookieParam)
+                }
+                if (!resp.isSuccessful) {
+                    throw retrofit2.HttpException(resp)
+                }
+                if (hasExpiredSessionCookie(resp.headers(), cookieParam)) {
+                    throw retrofit2.HttpException(
+                        retrofit2.Response.error<Any>(
+                            401,
+                            "Session expired (anonymous Set-Cookie)".toResponseBody()
+                        )
+                    )
+                }
+                val bodyStr = resp.body()?.string()?.trim().orEmpty()
+                if (bodyStr.startsWith("<!", ignoreCase = true) || bodyStr.startsWith("<html", ignoreCase = true)) {
+                    throw retrofit2.HttpException(
+                        retrofit2.Response.error<Any>(
+                            401,
+                            "Session expired (HTML response)".toResponseBody()
+                        )
+                    )
+                }
+                if (bodyStr.startsWith("{")) {
+                    val actionResp = runCatching {
+                        com.google.gson.Gson().fromJson(bodyStr, DiaryActionResponse::class.java)
+                    }.getOrNull()
+                    val code = actionResp?.code
+                    if (code != null && code != 0 && code != 200) {
+                        throw IllegalStateException(actionResp.message ?: "Favorite update failed (code $code)")
+                    }
+                }
+            }
+            FavoriteUpdateEvents.notifyFavoriteUpdated(cleanGuid, favorite)
+            DebugLogger.addActionLog("[$opName] Updated favorite=$favorite for guid=$cleanGuid")
+            Result.success(favorite)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            DebugLogger.addActionLog("[$opName] Failed for guid=$cleanGuid: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
     suspend fun getAllMyMeals(): List<AutocompleteResponseItem> {
         if (getCookie().isBlank()) return emptyList()
         val meals = linkedMapOf<String, AutocompleteResponseItem>()

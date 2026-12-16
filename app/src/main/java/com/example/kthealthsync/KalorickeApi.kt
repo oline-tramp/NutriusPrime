@@ -100,6 +100,9 @@ data class AutocompleteResponseItem(
     val clazz: String?
 )
 
+fun AutocompleteResponseItem.canToggleFavorite(): Boolean =
+    !id.isNullOrBlank() && id != "0" && (clazz == null || clazz == "foodstuff")
+
 data class UnitOption(
     val id: String,
     val title: String,
@@ -118,7 +121,8 @@ data class FoodFormData(
     val url: String?,
     val unitGuid: String?,
     val multiplier: Double?,
-    val unitOptions: List<FoodFormUnitOption>?
+    val unitOptions: List<FoodFormUnitOption>?,
+    val favorite: Boolean? = null
 )
 
 data class FoodFormResponse(
@@ -382,6 +386,22 @@ interface KalorickeApiService {
         @Header("User-Agent") userAgent: String = "Mozilla/5.0 (Linux; Android 14; Pixel 7 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
         @Header("Accept") accept: String = "application/json, text/plain, */*"
     ): DiaryActionResponse
+
+    @GET("user/settings/favorite/foodstuff/add/{guid}?format=json")
+    suspend fun addFavoriteFoodstuff(
+        @Path("guid") guid: String,
+        @Header("Cookie") cookie: String,
+        @Header("User-Agent") userAgent: String = "Mozilla/5.0 (Linux; Android 14; Pixel 7 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+        @Header("Accept") accept: String = "application/json, text/plain, */*"
+    ): retrofit2.Response<ResponseBody>
+
+    @GET("user/settings/favorite/foodstuff/remove/{guid}?format=json")
+    suspend fun removeFavoriteFoodstuff(
+        @Path("guid") guid: String,
+        @Header("Cookie") cookie: String,
+        @Header("User-Agent") userAgent: String = "Mozilla/5.0 (Linux; Android 14; Pixel 7 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+        @Header("Accept") accept: String = "application/json, text/plain, */*"
+    ): retrofit2.Response<ResponseBody>
 }
 
 object RetrofitClient {

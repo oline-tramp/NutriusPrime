@@ -1,5 +1,6 @@
 package com.example.kthealthsync.ui.search.components
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -8,11 +9,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +53,7 @@ fun AddFoodDialog(
     onSuccess: (AddedFoodInfo) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
     val timeOptions = remember(strings) { MealTimeUtils.getStandardMealOptions(strings) }
@@ -63,6 +68,12 @@ fun AddFoodDialog(
     }
 
     val isPersonalMeal = item.clazz == "meal"
+    val canFavorite = !isPersonalMeal && item.canToggleFavorite()
+    var isFavorite by remember(item.id) { mutableStateOf(item.favorite == true) }
+    var userToggledFavorite by remember(item.id) { mutableStateOf(false) }
+    val togglingFavoriteIds by viewModel.togglingFavoriteIds.collectAsState()
+    val isTogglingFavorite = item.id != null && item.id in togglingFavoriteIds
+
     var personalMealForm by remember(item.id) { mutableStateOf<PersonalMealForm?>(null) }
     var isLoadingOptions by remember { mutableStateOf(true) }
     var isSubmitting by remember { mutableStateOf(false) }
@@ -86,6 +97,9 @@ fun AddFoodDialog(
                 amountText = FoodPortionUtils.formatAmount(form.defaultAmount)
             } else {
                 val res = viewModel.getFoodForm(item.id!!)
+                if (!userToggledFavorite && res.data?.favorite != null) {
+                    isFavorite = res.data.favorite
+                }
                 val opts = res.data?.unitOptions ?: emptyList()
                 unitOptions = opts
 
@@ -129,12 +143,54 @@ fun AddFoodDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(
-                item.title ?: "Add item",
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    item.title ?: "Add item",
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (canFavorite) {
+                    IconButton(
+                        onClick = {
+                            userToggledFavorite = true
+                            coroutineScope.launch {
+                                val res = viewModel.toggleFavorite(item, isFavorite)
+                                if (res != null) {
+                                    res.onSuccess { nowFav ->
+                                        isFavorite = nowFav
+                                        Toast.makeText(
+                                            context,
+                                            if (nowFav) strings.addedToFavorites else strings.removedFromFavorites,
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }.onFailure {
+                                        Toast.makeText(context, strings.favoriteUpdateError, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !isTogglingFavorite
+                    ) {
+                        if (isTogglingFavorite) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                                contentDescription = if (isFavorite) strings.removeFromFavorites else strings.addToFavorites,
+                                tint = if (isFavorite) Color(0xFFFFC107) else Color(0xFF888888)
+                            )
+                        }
+                    }
+                }
+            }
         },
         text = {
             if (isLoadingOptions) {

@@ -1,5 +1,6 @@
 package com.example.kthealthsync.ui.search
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,6 +12,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -32,12 +34,14 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.kthealthsync.AutocompleteResponseItem
+import com.example.kthealthsync.canToggleFavorite
 import com.example.kthealthsync.domain.model.AddedFoodInfo
 import com.example.kthealthsync.domain.model.LocalAppStrings
 import com.example.kthealthsync.ui.search.components.AddFoodDialog
 import androidx.compose.material.icons.filled.QrCodeScanner
 import com.example.kthealthsync.domain.util.BarcodeScannerHelper
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,6 +78,8 @@ fun SearchScreen(
     val isFetchingDefaults by viewModel.isFetchingDefaults.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
     val nutrientGoals by viewModel.nutrientGoals.collectAsState()
+    val togglingFavoriteIds by viewModel.togglingFavoriteIds.collectAsState()
+    val coroutineScope = rememberCoroutineScope()
 
     var selectedItem by remember { mutableStateOf<AutocompleteResponseItem?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -283,10 +289,32 @@ fun SearchScreen(
 
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     items(items = listToShow, key = { foodItemKey(it) }) { item ->
-                        FoodListItem(item = item) {
-                            selectedItem = item
-                            showAddDialog = true
-                        }
+                        val canFavorite = item.canToggleFavorite()
+                        val isToggling = item.id != null && item.id in togglingFavoriteIds
+                        FoodListItem(
+                            item = item,
+                            isTogglingFavorite = isToggling,
+                            onToggleFavorite = if (canFavorite) {
+                                {
+                                    coroutineScope.launch {
+                                        val res = viewModel.toggleFavorite(item)
+                                        if (res != null) {
+                                            val msg = res.fold(
+                                                onSuccess = { nowFav ->
+                                                    if (nowFav) strings.addedToFavorites else strings.removedFromFavorites
+                                                },
+                                                onFailure = { strings.favoriteUpdateError }
+                                            )
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            } else null,
+                            onClick = {
+                                selectedItem = item
+                                showAddDialog = true
+                            }
+                        )
                         HorizontalDivider()
                     }
 
@@ -384,7 +412,13 @@ private fun foodItemKey(item: AutocompleteResponseItem): String =
         ?: "${item.title.orEmpty()}_${item.value.orEmpty()}_${item.unit.orEmpty()}"
 
 @Composable
-fun FoodListItem(item: AutocompleteResponseItem, onClick: () -> Unit) {
+fun FoodListItem(
+    item: AutocompleteResponseItem,
+    isTogglingFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+    onClick: () -> Unit
+) {
+    val strings = LocalAppStrings.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -406,10 +440,10 @@ fun FoodListItem(item: AutocompleteResponseItem, onClick: () -> Unit) {
                     contentScale = ContentScale.Crop
                 )
             }
-            if (item.favorite == true) {
+            if (onToggleFavorite == null && item.favorite == true) {
                 Icon(
                     imageVector = Icons.Default.Star,
-                    contentDescription = "Favorite",
+                    contentDescription = strings.favoritesTab,
                     tint = Color(0xFFFFC107),
                     modifier = Modifier
                         .size(16.dp)
@@ -417,11 +451,31 @@ fun FoodListItem(item: AutocompleteResponseItem, onClick: () -> Unit) {
                 )
             }
         }
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(item.title ?: "Unknown", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
             item.value?.let { energy ->
                 Text("$energy kcal / 100${item.unit ?: "g"}", color = Color.Gray, fontSize = 14.sp)
+            }
+        }
+        if (onToggleFavorite != null) {
+            IconButton(
+                onClick = onToggleFavorite,
+                enabled = !isTogglingFavorite
+            ) {
+                if (isTogglingFavorite) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    val isFav = item.favorite == true
+                    Icon(
+                        imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
+                        contentDescription = if (isFav) strings.removeFromFavorites else strings.addToFavorites,
+                        tint = if (isFav) Color(0xFFFFC107) else Color(0xFF888888)
+                    )
+                }
             }
         }
     }

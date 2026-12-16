@@ -584,6 +584,9 @@ class DashboardViewModel(application: Application, private val savedState: Saved
             else mealMap[name] ?: candidate
     }
 
+    suspend fun setFoodFavorite(guid: String, favorite: Boolean): Result<Boolean> =
+        repository.setFoodFavorite(guid, favorite)
+
     fun isCustomFood(food: Foodstuff): Boolean {
         if (food.isRecipe == true || !food.components.isNullOrEmpty() || !food.guidRecipe.isNullOrBlank() ||
             food.type == "meal" || food.guidType == "meal") return false

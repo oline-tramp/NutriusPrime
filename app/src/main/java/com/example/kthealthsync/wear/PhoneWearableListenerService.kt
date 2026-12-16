@@ -336,7 +336,7 @@ class PhoneWearableListenerService : WearableListenerService() {
         try {
             val frequent = repo.getFrequentFoodstuff(limit = 15)
             val favorites = repo.getFavoriteFoodstuff(limit = 15)
-            val combined = (frequent + favorites).distinctBy { it.id }
+            val combined = (favorites + frequent).distinctBy { it.id }
             val freshCookie = prefs.cookieFlow.first().ifBlank { cookie }
             syncManager.syncDataToWatch(freshCookie, combined)
         } catch (e: Exception) {
