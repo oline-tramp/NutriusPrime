@@ -184,9 +184,10 @@ fun EditFoodDialog(
     var baseSugar by remember { mutableStateOf<Double?>(null) }
     var baseSalt by remember { mutableStateOf<Double?>(null) }
 
-    val initialCustomAmount = remember(food.unit, parsedInit) {
-        if (food.unit.isNullOrBlank()) 1.0 else parsedInit.amount.takeIf { it > 0.0 } ?: 1.0
+    val initialCustomPortion = remember(food.unit) {
+        FoodPortionUtils.resolveCustomFoodPortion(food.unit)
     }
+    val initialCustomAmount = initialCustomPortion.second
 
     fun recalculateStandardMacros(amt: Double, mult: Double) {
         val safeAmt = amt.coerceAtLeast(0.0)
@@ -344,12 +345,12 @@ fun EditFoodDialog(
 
     LaunchedEffect(food) {
         if (isCustomFood) {
-            val baseUnitTitle = parsedInit.unitHint?.takeIf { it.isNotBlank() } ?: "1 porce"
+            val (baseUnitTitle, baseAmountVal) = initialCustomPortion
             unitOptions = listOf(
                 FoodFormUnitOption(FoodPortionUtils.DEFAULT_GRAM_UNIT_GUID, baseUnitTitle, 1.0)
             )
             selectedUnit = unitOptions.first()
-            amountText = if (food.unit.isNullOrBlank()) "1" else parsedInit.amountText
+            amountText = FoodPortionUtils.formatAmount(baseAmountVal)
             energyPer100 = initKcal
             proteinPer100 = initProt
             carbsPer100 = initCarbs
@@ -384,22 +385,13 @@ fun EditFoodDialog(
                         personalMealForm = form
                         unitOptions = form.units
 
-                        val matchedOpt = if (!food.unit.isNullOrBlank()) {
-                            val unitLower = food.unit.lowercase()
-                            when {
-                                unitLower.contains("%") -> form.units.find { it.multiplier == -1.0 }
-                                unitLower.contains("porce") || unitLower.contains("porc") || unitLower.contains("portion") ->
-                                    form.units.find { it.multiplier == -2.0 }
-                                unitLower.contains("g") -> form.units.find { it.multiplier == 1.0 } ?: form.units.find { it.multiplier != null && it.multiplier > 0 }
-                                else -> null
-                            }
-                        } else null
-
-                        selectedUnit = matchedOpt ?: form.defaultUnit
-
-                        if (amountText.isBlank() || (food.unit.isNullOrBlank() && amountText == "100")) {
-                            amountText = FoodPortionUtils.formatAmount(form.defaultAmount)
-                        }
+                        val (matchedOpt, matchedAmount) = FoodPortionUtils.matchPersonalMealUnitAndAmount(
+                            foodUnit = food.unit,
+                            form = form,
+                            loggedKcal = initKcal
+                        )
+                        selectedUnit = matchedOpt
+                        amountText = FoodPortionUtils.formatAmount(matchedAmount)
                     } catch (e: Exception) {
                         loadStandardFoodForm(candidateGuid)
                     }
@@ -413,10 +405,13 @@ fun EditFoodDialog(
                     val form = viewModel.getPersonalMealForm(mealGuid)
                     personalMealForm = form
                     unitOptions = form.units
-                    selectedUnit = form.defaultUnit
-                    if (amountText.isBlank() || (food.unit.isNullOrBlank() && amountText == "100")) {
-                        amountText = FoodPortionUtils.formatAmount(form.defaultAmount)
-                    }
+                    val (matchedOpt, matchedAmount) = FoodPortionUtils.matchPersonalMealUnitAndAmount(
+                        foodUnit = food.unit,
+                        form = form,
+                        loggedKcal = initKcal
+                    )
+                    selectedUnit = matchedOpt
+                    amountText = FoodPortionUtils.formatAmount(matchedAmount)
                 } catch (_: Exception) {
                     unitOptions = listOf(
                         FoodFormUnitOption(FoodPortionUtils.DEFAULT_GRAM_UNIT_GUID, "1 g", 1.0),

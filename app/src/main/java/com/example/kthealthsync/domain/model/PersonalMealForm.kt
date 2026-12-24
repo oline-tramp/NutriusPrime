@@ -10,10 +10,16 @@ class PersonalMealForm(private val data: JsonObject) {
         val unit = it.asJsonObject
         FoodFormUnitOption(unit.get("id").asString, unit.get("title").asString, unit.get("multiplier").asDouble)
     }.also { require(it.isNotEmpty()) { "Meal has no available units" } }
-    val defaultUnit = units.firstOrNull { it.id == data.get("selectedUnitGuid")?.takeUnless { it.isJsonNull }?.asString }
-        ?: units.first()
-    val defaultAmount = data.number("selectedUnitMultiplier")?.takeIf { it > 0 && it.isFinite() }
-        ?: suggestedAmount(defaultUnit)
+    private val matchedDefaultUnit = units.firstOrNull {
+        it.id == data.get("selectedUnitGuid")?.takeUnless { el -> el.isJsonNull }?.asString
+    }
+    val defaultUnit = matchedDefaultUnit ?: units.first()
+    val defaultAmount = if (matchedDefaultUnit != null) {
+        data.number("selectedUnitMultiplier")?.takeIf { it > 0 && it.isFinite() }
+            ?: suggestedAmount(defaultUnit)
+    } else {
+        suggestedAmount(defaultUnit)
+    }
 
     fun suggestedAmount(unit: FoodFormUnitOption) = when (unit.multiplier) {
         -2.0 -> 1.0

@@ -110,6 +110,97 @@ class FoodPortionUtilsTest {
         val (optKg, amtKg) = FoodPortionUtils.matchUnitOption(parsedKg, "0,5 kg", options)
         assertEquals("u1", optKg.id)
         assertEquals(500.0, amtKg, 1e-6)
+
+        val parsedImplicitKus = FoodPortionUtils.parseInitialAmountAndUnit("kus (120 g)")
+        val (optImplicitKus, amtImplicitKus) = FoodPortionUtils.matchUnitOption(parsedImplicitKus, "kus (120 g)", options)
+        assertEquals("ukus", optImplicitKus.id)
+        assertEquals(1.0, amtImplicitKus, 1e-6)
+    }
+
+    @Test
+    fun parseInitialAmountAndUnitHandlesImplicitSingleNamedUnitsAndFallbackFlag() {
+        val barePortion = FoodPortionUtils.parseInitialAmountAndUnit("porce")
+        assertEquals(1.0, barePortion.amount, 1e-6)
+        assertEquals("1", barePortion.amountText)
+        assertEquals("porce", barePortion.unitHint)
+        assertEquals(false, barePortion.isFallbackDefault)
+
+        val portionWithGrams = FoodPortionUtils.parseInitialAmountAndUnit("porce (150 g)")
+        assertEquals(1.0, portionWithGrams.amount, 1e-6)
+        assertEquals("1", portionWithGrams.amountText)
+        assertEquals("porce (150 g)", portionWithGrams.unitHint)
+        assertEquals(false, portionWithGrams.isFallbackDefault)
+
+        val blank = FoodPortionUtils.parseInitialAmountAndUnit("")
+        assertEquals(true, blank.isFallbackDefault)
+
+        val dash = FoodPortionUtils.parseInitialAmountAndUnit("-")
+        assertEquals(true, dash.isFallbackDefault)
+
+        val bareGram = FoodPortionUtils.parseInitialAmountAndUnit("g")
+        assertEquals(true, bareGram.isFallbackDefault)
+    }
+
+    @Test
+    fun resolveCustomFoodPortionNeverDefaultsTo100Portions() {
+        assertEquals("1 porce" to 1.0, FoodPortionUtils.resolveCustomFoodPortion(null))
+        assertEquals("1 porce" to 1.0, FoodPortionUtils.resolveCustomFoodPortion(""))
+        assertEquals("1 porce" to 1.0, FoodPortionUtils.resolveCustomFoodPortion("-"))
+        assertEquals("porce" to 1.0, FoodPortionUtils.resolveCustomFoodPortion("porce"))
+        assertEquals("porce" to 1.0, FoodPortionUtils.resolveCustomFoodPortion("1 porce"))
+        assertEquals("porce" to 2.0, FoodPortionUtils.resolveCustomFoodPortion("2 porce"))
+        assertEquals("порция" to 1.0, FoodPortionUtils.resolveCustomFoodPortion("порция"))
+        assertEquals("g" to 150.0, FoodPortionUtils.resolveCustomFoodPortion("150 g"))
+    }
+
+    @Test
+    fun matchPersonalMealUnitAndAmountHandlesSinglePortionWithoutPrefilling100() {
+        val form = com.example.kthealthsync.domain.model.PersonalMealForm(
+            com.google.gson.JsonParser().parse(
+                """
+                {"guid":"charlotte","title":"Шарлотка","portionsMax":8,"selectedUnitGuid":"portion","selectedUnitMultiplier":1,
+                 "units":[{"id":"portion","title":"porce","multiplier":-2},{"id":"percent","title":"%","multiplier":-1},{"id":"g","title":"1 g","multiplier":1}],
+                 "foodstuff":[
+                  {"guid":"a","selected":true,"countOriginal":1200,"count":1200,"weight":1200,"energy":2,"selectedUnitGuid":"g","selectedUnitGuidOriginal":"g","units":[{"id":"g","multiplier":1}]}
+                 ]}
+                """.trimIndent()
+            ).asJsonObject
+        )
+
+        // Single portion strings KT can return in diary
+        for (unitStr in listOf("porce", "1 porce", "1 x porce", "1 x 1 porce", "porce (150 g)", "1 x porce (150 g)", "порция", "1 порция")) {
+            val (unit, amount) = FoodPortionUtils.matchPersonalMealUnitAndAmount(unitStr, form, loggedKcal = 300.0)
+            assertEquals("Failed unit for '$unitStr'", "portion", unit.id)
+            assertEquals("Failed amount for '$unitStr'", 1.0, amount, 1e-6)
+        }
+
+        // Fractional portions
+        val (fracUnit, fracAmt) = FoodPortionUtils.matchPersonalMealUnitAndAmount("1,5 porce", form, loggedKcal = 450.0)
+        assertEquals("portion", fracUnit.id)
+        assertEquals(1.5, fracAmt, 1e-6)
+
+        // Grams with parenthetical portion label must match grams, not 100 portions
+        val (gramParenUnit, gramParenAmt) = FoodPortionUtils.matchPersonalMealUnitAndAmount("100 g (1 porce)", form, loggedKcal = 200.0)
+        assertEquals("g", gramParenUnit.id)
+        assertEquals(100.0, gramParenAmt, 1e-6)
+
+        // Regular grams and percent
+        val (gramUnit, gramAmt) = FoodPortionUtils.matchPersonalMealUnitAndAmount("150 g", form, loggedKcal = 300.0)
+        assertEquals("g", gramUnit.id)
+        assertEquals(150.0, gramAmt, 1e-6)
+
+        val (pctUnit, pctAmt) = FoodPortionUtils.matchPersonalMealUnitAndAmount("12,5%", form, loggedKcal = 300.0)
+        assertEquals("percent", pctUnit.id)
+        assertEquals(12.5, pctAmt, 1e-6)
+
+        // Blank or unparseable diary unit infers portion count from logged kcal (300 kcal = 1 portion, 600 kcal = 2 portions)
+        val (blankUnit1, blankAmt1) = FoodPortionUtils.matchPersonalMealUnitAndAmount("", form, loggedKcal = 300.0)
+        assertEquals("portion", blankUnit1.id)
+        assertEquals(1.0, blankAmt1, 1e-6)
+
+        val (dashUnit2, dashAmt2) = FoodPortionUtils.matchPersonalMealUnitAndAmount("-", form, loggedKcal = 600.0)
+        assertEquals("portion", dashUnit2.id)
+        assertEquals(2.0, dashAmt2, 1e-6)
     }
 
     @Test

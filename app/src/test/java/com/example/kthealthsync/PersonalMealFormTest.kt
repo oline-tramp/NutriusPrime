@@ -66,4 +66,15 @@ class PersonalMealFormTest {
         assertEquals(8.0, halfPortion.fat, 0.001)
         assertEquals(3.5, halfPortion.fiber, 0.001)
     }
+
+    @Test fun mismatchedSelectedUnitGuidDoesNotApplyForeignMultiplierToPortion() {
+        val json = """
+            {"guid":"meal","title":"Charlotte","portionsMax":8,"selectedUnitGuid":null,"selectedUnitMultiplier":100,
+             "units":[{"id":"portion","title":"porce","multiplier":-2},{"id":"percent","title":"%","multiplier":-1},{"id":"g","title":"1 g","multiplier":1}],
+             "foodstuff":[{"guid":"c1","selected":true,"countOriginal":800,"count":800,"weight":800,"energy":2.0,"selectedUnitGuid":"g","units":[{"id":"g","multiplier":1}]}]}
+        """.trimIndent()
+        val form = PersonalMealForm(JsonParser().parse(json).asJsonObject)
+        assertEquals("portion", form.defaultUnit.id)
+        assertEquals(1.0, form.defaultAmount, 0.001)
+    }
 }

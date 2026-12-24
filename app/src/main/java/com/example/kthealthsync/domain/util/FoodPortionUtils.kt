@@ -1,6 +1,7 @@
 package com.example.kthealthsync.domain.util
 
 import com.example.kthealthsync.FoodFormUnitOption
+import com.example.kthealthsync.domain.model.PersonalMealForm
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
@@ -9,7 +10,8 @@ import kotlin.math.roundToLong
 data class ParsedPortion(
     val amount: Double,
     val amountText: String,
-    val unitHint: String?
+    val unitHint: String?,
+    val isFallbackDefault: Boolean = false
 )
 
 object FoodPortionUtils {
@@ -20,7 +22,26 @@ object FoodPortionUtils {
     private val THOUSAND_SPACE_REGEX = "(\\d)\\s+(?=\\d{3}(?:\\b|[.,]|\\s|$))".toRegex()
     private val MULT_PATTERN = "^([\\d.]+)\\s*x\\s*(.+)$".toRegex(RegexOption.IGNORE_CASE)
     private val SIMPLE_PATTERN = "^([\\d.]+)\\s*([\\p{L}%].*)$".toRegex()
+    private val NAMED_UNIT_PATTERN = "^([\\p{L}].*)$".toRegex()
     private val WHITESPACE_REGEX = "\\s+".toRegex()
+    private val PCT_PATTERN = "([\\d\\s\\u00A0.,]+)\\s*%".toRegex()
+    private val COUNT_PORTION_PATTERN =
+        "([\\d\\s\\u00A0.,]+)\\s*(?:x\\s*)?(?:porce|porc|portion|порц)".toRegex(RegexOption.IGNORE_CASE)
+    private val BARE_METRIC_UNITS = setOf(
+        "g", "gr", "gram", "grams", "г",
+        "ml", "мл",
+        "kg", "кг",
+        "l", "л",
+        "mg", "мг",
+        "%"
+    )
+    private val METRIC_WEIGHT_HINTS = setOf(
+        "g", "gr", "gram", "grams", "г",
+        "ml", "мл",
+        "kg", "кг",
+        "l", "л"
+    )
+    private val PORTION_UNIT_KEYWORDS = listOf("porce", "porc", "portion", "порц")
 
     /**
      * Parses a user-entered decimal number tolerating commas, spaces, and NBSP.
@@ -98,10 +119,11 @@ object FoodPortionUtils {
      * - "125,5 g" -> (125.5, "125.5", "g")
      * - "0,5 kg" -> (0.5, "0.5", "kg")
      * - "1,5 ks" -> (1.5, "1.5", "ks")
+     * - "porce" / "porce (150 g)" / "kus (120 g)" -> (1.0, "1", "<unit>") (KT omits "1 x " for single units)
      */
     fun parseInitialAmountAndUnit(unitStr: String?): ParsedPortion {
         if (unitStr.isNullOrBlank()) {
-            return ParsedPortion(100.0, "100", null)
+            return ParsedPortion(100.0, "100", null, isFallbackDefault = true)
         }
         val normalized = normalizeUnitString(unitStr)
 
@@ -114,12 +136,13 @@ object FoodPortionUtils {
                 return ParsedPortion(
                     amount = countDouble,
                     amountText = formatAmount(countDouble),
-                    unitHint = rest.ifBlank { null }
+                    unitHint = rest.ifBlank { null },
+                    isFallbackDefault = false
                 )
             }
         }
 
-        // 2. Simple pattern: "150 g", "125.5 g", "250 ml", "0.5 kg", "1.5 ks", "2 porce"
+        // 2. Simple pattern: "150 g", "125.5 g", "250 ml", "0.5 kg", "1.5 ks", "2 porce", "7.5%"
         val simpleMatch = SIMPLE_PATTERN.find(normalized)
         if (simpleMatch != null) {
             val amountDouble = simpleMatch.groupValues[1].toDoubleOrNull()
@@ -128,18 +151,129 @@ object FoodPortionUtils {
                 return ParsedPortion(
                     amount = amountDouble,
                     amountText = formatAmount(amountDouble),
-                    unitHint = unit.ifBlank { null }
+                    unitHint = unit.ifBlank { null },
+                    isFallbackDefault = false
                 )
             }
         }
 
-        // 3. Fallback: extract portion grams via NutrientParser
-        val g = NutrientParser.parsePortionGrams(unitStr)
-        if (g > 0.0) {
-            return ParsedPortion(g, formatAmount(g), "g")
+        // 3. Named unit without a leading count (KT omits "1 x " for a single unit, e.g. "porce", "porce (150 g)", "balení (1 000 ml)")
+        if (NAMED_UNIT_PATTERN.matches(normalized) && normalized.lowercase(Locale.ROOT) !in BARE_METRIC_UNITS) {
+            return ParsedPortion(
+                amount = 1.0,
+                amountText = "1",
+                unitHint = normalized,
+                isFallbackDefault = false
+            )
         }
 
-        return ParsedPortion(100.0, "100", null)
+        // 4. Fallback: extract portion grams via NutrientParser (e.g. "(150 g)")
+        val g = NutrientParser.parsePortionGrams(unitStr)
+        if (g > 0.0) {
+            return ParsedPortion(g, formatAmount(g), "g", isFallbackDefault = false)
+        }
+
+        return ParsedPortion(100.0, "100", null, isFallbackDefault = true)
+    }
+
+    /**
+     * Resolves initial unit title and amount for a one-off custom food entry.
+     * Falls back to 1 x "1 porce" whenever the diary unit is blank or unparseable (never 100 portions).
+     */
+    fun resolveCustomFoodPortion(foodUnit: String?): Pair<String, Double> {
+        val parsed = parseInitialAmountAndUnit(foodUnit)
+        if (foodUnit.isNullOrBlank() || parsed.isFallbackDefault) {
+            return "1 porce" to 1.0
+        }
+        val unitTitle = parsed.unitHint?.takeIf { it.isNotBlank() } ?: "1 porce"
+        val amount = parsed.amount.takeIf { it > 0.0 && it.isFinite() } ?: 1.0
+        return unitTitle to amount
+    }
+
+    /**
+     * Matches a diary entry's unit string (and optional logged kcal) to the best PersonalMealForm unit and amount.
+     * Prevents pairing a fallback/mismatched numeric value (such as 100 or grams) with the "porce" unit.
+     */
+    fun matchPersonalMealUnitAndAmount(
+        foodUnit: String?,
+        form: PersonalMealForm,
+        loggedKcal: Double? = null
+    ): Pair<FoodFormUnitOption, Double> {
+        val parsed = parseInitialAmountAndUnit(foodUnit)
+        val portionUnit = form.units.find { it.multiplier == -2.0 }
+        val percentUnit = form.units.find { it.multiplier == -1.0 }
+        val gramUnit = form.units.find { it.multiplier == 1.0 }
+            ?: form.units.find { (it.multiplier ?: 0.0) > 0.0 }
+
+        if (!foodUnit.isNullOrBlank() && !parsed.isFallbackDefault) {
+            val primaryHint = (parsed.unitHint ?: "")
+                .lowercase(Locale.ROOT)
+                .substringBefore("(")
+                .trim()
+                .removePrefix("1 ")
+                .trim()
+
+            when {
+                primaryHint == "%" || primaryHint.startsWith("%") -> {
+                    if (percentUnit != null) return percentUnit to parsed.amount
+                }
+                PORTION_UNIT_KEYWORDS.any { primaryHint.contains(it) } -> {
+                    if (portionUnit != null) return portionUnit to parsed.amount
+                }
+                primaryHint in METRIC_WEIGHT_HINTS ||
+                    primaryHint.endsWith(" g") ||
+                    primaryHint.endsWith(" ml") ||
+                    primaryHint.endsWith(" kg") ||
+                    primaryHint.endsWith(" l") -> {
+                    val grams = NutrientParser.parsePortionGrams(foodUnit)
+                    val mult = gramUnit?.multiplier
+                    if (gramUnit != null && grams > 0.0 && mult != null && mult > 0.0) {
+                        return gramUnit to (grams / mult)
+                    }
+                }
+            }
+        }
+
+        if (!foodUnit.isNullOrBlank()) {
+            val pctVal = PCT_PATTERN.find(foodUnit)?.groupValues?.get(1)?.let { parseNumberInput(it) }
+            if (percentUnit != null && pctVal != null && pctVal > 0.0) {
+                return percentUnit to pctVal
+            }
+
+            val grams = NutrientParser.parsePortionGrams(foodUnit)
+            val mult = gramUnit?.multiplier
+            if (gramUnit != null && grams > 0.0 && mult != null && mult > 0.0) {
+                return gramUnit to (grams / mult)
+            }
+
+            val portionCount = COUNT_PORTION_PATTERN.find(foodUnit)?.groupValues?.get(1)?.let { parseNumberInput(it) }
+            if (portionUnit != null && portionCount != null && portionCount > 0.0) {
+                return portionUnit to portionCount
+            }
+
+            val lower = foodUnit.lowercase(Locale.ROOT)
+            if (portionUnit != null && PORTION_UNIT_KEYWORDS.any { lower.contains(it) }) {
+                return portionUnit to 1.0
+            }
+        }
+
+        val fallbackUnit = form.defaultUnit
+        if (loggedKcal != null && loggedKcal > 0.0 && loggedKcal.isFinite()) {
+            val unitId = fallbackUnit.id
+            if (!unitId.isNullOrBlank()) {
+                val oneUnitKcal = runCatching {
+                    form.portion(unitId, 1.0, "01.01.2026", "1").kcal
+                }.getOrNull()
+                if (oneUnitKcal != null && oneUnitKcal > 0.0 && oneUnitKcal.isFinite()) {
+                    val inferred = loggedKcal / oneUnitKcal
+                    if (inferred > 0.0 && inferred <= MAX_REASONABLE_AMOUNT && inferred.isFinite()) {
+                        return fallbackUnit to inferred
+                    }
+                }
+            }
+        }
+
+        return fallbackUnit to form.defaultAmount
     }
 
     private fun normalizeOptionTitle(title: String?): String {

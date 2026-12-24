@@ -50,9 +50,6 @@ sealed interface DashboardUiState {
     data class Error(val message: String) : DashboardUiState
 }
 
-private val COUNT_PORTION_REGEX = "([\\d\\s\\u00A0.,]+)\\s*(?:x\\s*)?(?:porce|porc|portion)".toRegex(RegexOption.IGNORE_CASE)
-private val PCT_REGEX = "([\\d\\s\\u00A0.,]+)\\s*%".toRegex()
-
 class DashboardViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
 
     private val app = application as NutriusApplication
@@ -686,34 +683,11 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                         if (!mealGuid.isNullOrBlank()) {
                             try {
                                 val form = getPersonalMealForm(mealGuid)
-                                val matchedOpt = if (!food.unit.isNullOrBlank()) {
-                                    val unitLower = food.unit.lowercase()
-                                    when {
-                                        unitLower.contains("%") -> form.units.find { it.multiplier == -1.0 }
-                                        unitLower.contains("porce") || unitLower.contains("porc") || unitLower.contains("portion") ->
-                                            form.units.find { it.multiplier == -2.0 }
-                                        unitLower.contains("g") -> form.units.find { it.multiplier == 1.0 }
-                                            ?: form.units.find { it.multiplier != null && it.multiplier > 0 }
-                                        else -> null
-                                    }
-                                } else null
-
-                                val selectedUnit = matchedOpt ?: form.defaultUnit
-                                val portionGrams = NutrientParser.parsePortionGrams(food.unit)
-                                val amount = when {
-                                    selectedUnit.multiplier == 1.0 && portionGrams > 0 -> portionGrams
-                                    selectedUnit.multiplier == -2.0 -> {
-                                        COUNT_PORTION_REGEX.find(food.unit ?: "")?.groupValues?.get(1)
-                                            ?.let { FoodPortionUtils.parseNumberInput(it) } ?: 1.0
-                                    }
-                                    selectedUnit.multiplier == -1.0 -> {
-                                        PCT_REGEX.find(food.unit ?: "")?.groupValues?.get(1)
-                                            ?.let { FoodPortionUtils.parseNumberInput(it) } ?: 100.0
-                                    }
-                                    portionGrams > 0 && selectedUnit.multiplier != null && selectedUnit.multiplier > 0 ->
-                                        portionGrams / selectedUnit.multiplier
-                                    else -> form.defaultAmount
-                                }
+                                val (selectedUnit, amount) = FoodPortionUtils.matchPersonalMealUnitAndAmount(
+                                    foodUnit = food.unit,
+                                    form = form,
+                                    loggedKcal = NutrientParser.parseNutrient(food.energy)
+                                )
 
                                 val portion = form.portion(
                                     selectedUnit.id ?: "",
