@@ -1812,12 +1812,11 @@ private fun QuickLogDock(
     onScanClick: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val outerRadius = 24.dp
     val dockPadding = 6.dp
-    val innerShape = RoundedCornerShape(outerRadius - dockPadding) // exact concentric 18dp
+    val controlHeight = 44.dp
 
     Surface(
-        shape = RoundedCornerShape(outerRadius),
+        shape = CircleShape,
         color = RedesignColors.Elevated.copy(alpha = 0.97f),
         border = BorderStroke(1.dp, RedesignColors.BorderStrong),
         shadowElevation = 16.dp
@@ -1829,95 +1828,66 @@ private fun QuickLogDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Equal 1:1:1 width symmetrical buttons without noisy double borders
-            Box(
+            // Wide Search bar pill
+            Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(46.dp)
-                    .clip(innerShape)
+                    .height(controlHeight)
+                    .clip(CircleShape)
                     .background(RedesignColors.Card)
-                    .clickable(onClick = onSearchClick),
-                contentAlignment = Alignment.Center
+                    .clickable(onClick = onSearchClick)
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Search,
-                        contentDescription = strings.quickSearchAction,
-                        tint = RedesignColors.TextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = strings.quickSearchAction,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = RedesignColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = strings.quickSearchAction,
+                    tint = RedesignColors.TextSecondary,
+                    modifier = Modifier.size(19.dp)
+                )
+                Text(
+                    text = strings.searchPlaceholder,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = RedesignColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
+            // Compact circular AI icon button
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp)
-                    .clip(innerShape)
+                    .size(controlHeight)
+                    .clip(CircleShape)
                     .background(RedesignColors.AiPurpleBg)
                     .clickable(onClick = onAiClick),
                 contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        Icons.Default.AutoAwesome,
-                        contentDescription = strings.quickAiAction,
-                        tint = RedesignColors.AiPurple,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Text(
-                        text = strings.quickAiAction,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = RedesignColors.AiPurple,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Icon(
+                    Icons.Default.AutoAwesome,
+                    contentDescription = strings.quickAiAction,
+                    tint = RedesignColors.AiPurple,
+                    modifier = Modifier.size(19.dp)
+                )
             }
 
+            // Compact circular primary Scan icon button
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp)
-                    .clip(innerShape)
+                    .size(controlHeight)
+                    .clip(CircleShape)
                     .background(RedesignColors.Mint)
                     .clickable(onClick = onScanClick),
                 contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        Icons.Default.QrCodeScanner,
-                        contentDescription = strings.scanBarcode,
-                        tint = Color(0xFF061511),
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = strings.quickScanAction,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF061511),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Icon(
+                    Icons.Default.QrCodeScanner,
+                    contentDescription = strings.scanBarcode,
+                    tint = Color(0xFF061511),
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
