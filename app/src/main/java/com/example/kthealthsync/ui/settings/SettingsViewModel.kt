@@ -86,6 +86,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         initialValue = com.example.kthealthsync.domain.model.AppLanguage.AUTO
     )
 
+    val useNewUi: StateFlow<Boolean> = prefs.useNewUiFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = true
+    )
+
+    fun toggleUseNewUi(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setUseNewUi(enabled)
+        }
+    }
+
     fun updateAppLanguage(language: com.example.kthealthsync.domain.model.AppLanguage) {
         viewModelScope.launch {
             prefs.saveAppLanguage(language)

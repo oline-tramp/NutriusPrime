@@ -35,6 +35,7 @@ class PreferencesManager(
         val DISMISSED_UPDATE_TAG_KEY = stringPreferencesKey("dismissed_update_tag")
         val CACHED_UPDATE_TAG_KEY = stringPreferencesKey("cached_update_tag")
         val CACHED_UPDATE_URL_KEY = stringPreferencesKey("cached_update_url")
+        val USE_NEW_UI_KEY = booleanPreferencesKey("use_new_ui")
 
         // Nutritional Goals Keys
         val GOAL_KCAL_KEY = doublePreferencesKey("goal_kcal")
@@ -49,6 +50,17 @@ class PreferencesManager(
 
         private const val CATEGORY_CACHE_VERSION = 5
         private const val PREF_CATEGORY_CACHE_VERSION = "__cat_cache_ver__"
+    }
+
+    data class LastFoodPortion(
+        val unitId: String?,
+        val unitTitle: String,
+        val multiplier: Double,
+        val amount: Double
+    )
+
+    private val lastPortionPrefs by lazy {
+        context.getSharedPreferences("last_food_portions", Context.MODE_PRIVATE)
     }
 
     private val categoryPrefs by lazy {
@@ -83,6 +95,7 @@ class PreferencesManager(
     val dismissedUpdateTagFlow: Flow<String> = context.dataStore.data.map { it[DISMISSED_UPDATE_TAG_KEY] ?: "" }
     val cachedUpdateTagFlow: Flow<String> = context.dataStore.data.map { it[CACHED_UPDATE_TAG_KEY] ?: "" }
     val cachedUpdateUrlFlow: Flow<String> = context.dataStore.data.map { it[CACHED_UPDATE_URL_KEY] ?: "" }
+    val useNewUiFlow: Flow<Boolean> = context.dataStore.data.map { it[USE_NEW_UI_KEY] ?: true }
     val resolvedLanguageFlow: Flow<AppLanguage> = context.dataStore.data.map { prefs ->
         val userChoice = AppLanguage.fromCode(prefs[APP_LANGUAGE_KEY])
         if (userChoice == AppLanguage.AUTO) {
@@ -191,6 +204,43 @@ class PreferencesManager(
 
     override fun saveFoodCategory(guidOrUrl: String, categoryName: String) {
         categoryPrefs.edit().putString(guidOrUrl, categoryName).apply()
+    }
+
+    suspend fun setUseNewUi(enabled: Boolean) {
+        context.dataStore.edit { it[USE_NEW_UI_KEY] = enabled }
+    }
+
+    fun getLastFoodPortion(foodId: String): LastFoodPortion? {
+        if (foodId.isBlank()) return null
+        val raw = lastPortionPrefs.getString(foodId, null) ?: return null
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            val amount = obj.optDouble("amount", Double.NaN)
+            val multiplier = obj.optDouble("multiplier", Double.NaN)
+            val unitTitle = obj.optString("unitTitle", "")
+            val unitId = obj.optString("unitId", "").takeIf { it.isNotBlank() }
+            if (!amount.isFinite() || amount <= 0.0 || !multiplier.isFinite() || multiplier <= 0.0 || unitTitle.isBlank()) {
+                null
+            } else {
+                LastFoodPortion(
+                    unitId = unitId,
+                    unitTitle = unitTitle,
+                    multiplier = multiplier,
+                    amount = amount
+                )
+            }
+        }.getOrNull()
+    }
+
+    fun saveLastFoodPortion(foodId: String, portion: LastFoodPortion) {
+        if (foodId.isBlank() || !portion.amount.isFinite() || portion.amount <= 0.0) return
+        val obj = org.json.JSONObject().apply {
+            put("unitId", portion.unitId ?: "")
+            put("unitTitle", portion.unitTitle)
+            put("multiplier", portion.multiplier)
+            put("amount", portion.amount)
+        }
+        lastPortionPrefs.edit().putString(foodId, obj.toString()).apply()
     }
 
     fun clearFoodCategories() {

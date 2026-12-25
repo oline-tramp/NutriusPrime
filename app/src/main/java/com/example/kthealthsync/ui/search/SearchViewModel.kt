@@ -422,4 +422,10 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     suspend fun parseCustomFoodWithNano(text: String): com.example.kthealthsync.data.nano.CustomFoodParsed? {
         return nanoClient.parseCustomFood(text)
     }
+
+    fun getLastFoodPortion(foodId: String): PreferencesManager.LastFoodPortion? =
+        prefs.getLastFoodPortion(foodId)
+
+    fun saveLastFoodPortion(foodId: String, portion: PreferencesManager.LastFoodPortion) =
+        prefs.saveLastFoodPortion(foodId, portion)
 }

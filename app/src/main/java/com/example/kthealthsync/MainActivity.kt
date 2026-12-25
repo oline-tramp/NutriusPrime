@@ -36,6 +36,9 @@ import com.example.kthealthsync.ui.dashboard.DashboardUiState
 import com.example.kthealthsync.ui.dashboard.DashboardViewModel
 import com.example.kthealthsync.ui.debug.DebugLogsScreen
 import com.example.kthealthsync.ui.login.LoginScreen
+import com.example.kthealthsync.ui.redesign.RedesignDarkColorScheme
+import com.example.kthealthsync.ui.redesign.RedesignDashboardScreen
+import com.example.kthealthsync.ui.redesign.RedesignSearchScreen
 import com.example.kthealthsync.ui.search.SearchViewModel
 import com.example.kthealthsync.ui.search.SearchScreen
 import com.example.kthealthsync.ui.settings.SettingsScreen
@@ -146,11 +149,12 @@ class MainActivity : ComponentActivity() {
             val currentLanguage by prefs.resolvedLanguageFlow.collectAsState(initial = AppLanguage.RU)
             val appStrings = remember(currentLanguage) { getAppStrings(currentLanguage) }
             val calendarDay by dashboardViewModel.calendarDay.collectAsState()
+            val useNewUi by prefs.useNewUiFlow.collectAsState(initial = true)
 
             CompositionLocalProvider(LocalAppStrings provides appStrings,
                 com.example.kthealthsync.domain.time.LocalCalendarDay provides calendarDay) {
                 MaterialTheme(
-                    colorScheme = darkColorScheme(
+                    colorScheme = if (useNewUi) RedesignDarkColorScheme else darkColorScheme(
                         primary = Color(0xFF64FFDA),
                         background = Color(0xFF121212),
                         surface = Color(0xFF1E1E1E)
@@ -168,6 +172,7 @@ class MainActivity : ComponentActivity() {
                         }
                         var preselectedMealTimeGuid by rememberSaveable { mutableStateOf<String?>(null) }
                         var initialSearchBarcode by rememberSaveable { mutableStateOf<String?>(null) }
+                        var initialOpenDraft by rememberSaveable { mutableStateOf(false) }
                         val selectedDate by dashboardViewModel.selectedDate.collectAsState()
                         val dashboardUiState by dashboardViewModel.uiState.collectAsState()
 
@@ -192,6 +197,7 @@ class MainActivity : ComponentActivity() {
                                     dashboardViewModel.selectToday()
                                     preselectedMealTimeGuid = null
                                     initialSearchBarcode = null
+                                    initialOpenDraft = false
                                     currentScreen = "search"
                                     pendingIntentAction.value = null
                                 }
@@ -204,6 +210,7 @@ class MainActivity : ComponentActivity() {
                                         onSuccess = { barcode ->
                                             preselectedMealTimeGuid = null
                                             initialSearchBarcode = barcode
+                                            initialOpenDraft = false
                                             currentScreen = "search"
                                             scanInProgress = false
                                         },
@@ -224,44 +231,73 @@ class MainActivity : ComponentActivity() {
                                 "search" -> {
                                     preselectedMealTimeGuid = null
                                     initialSearchBarcode = null
+                                    initialOpenDraft = false
                                     currentScreen = "dashboard"
                                 }
                                 else -> currentScreen = "dashboard"
                             }
                         }
 
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            // Dashboard remains continuously mounted to preserve scroll position and spoiler states
-                            DashboardScreen(
-                                viewModel = dashboardViewModel,
-                                onSettingsClick = { currentScreen = "settings" },
-                                onDebugClick = {
-                                    debugReturnScreen = "dashboard"
-                                    currentScreen = "debug"
-                                },
-                                onAddFoodClick = { mealTimeGuid ->
+                        val launchBarcodeScan: (String?) -> Unit = { mealTimeGuid ->
+                            scanInProgress = true
+                            com.example.kthealthsync.domain.util.BarcodeScannerHelper.scanBarcode(
+                                context = context,
+                                onSuccess = { barcode ->
                                     preselectedMealTimeGuid = mealTimeGuid
-                                    initialSearchBarcode = null
+                                    initialSearchBarcode = barcode
+                                    initialOpenDraft = false
                                     currentScreen = "search"
+                                    scanInProgress = false
                                 },
-                                onScanBarcodeClick = { mealTimeGuid ->
-                                    scanInProgress = true
-                                    com.example.kthealthsync.domain.util.BarcodeScannerHelper.scanBarcode(
-                                        context = context,
-                                        onSuccess = { barcode ->
-                                            preselectedMealTimeGuid = mealTimeGuid
-                                            initialSearchBarcode = barcode
-                                            currentScreen = "search"
-                                            scanInProgress = false
-                                        },
-                                        onCanceled = { scanInProgress = false },
-                                        onFailure = { e ->
-                                            scanInProgress = false
-                                            Toast.makeText(context, "${appStrings.scanError}: ${e.message}", Toast.LENGTH_SHORT).show()
-                                        }
-                                    )
+                                onCanceled = { scanInProgress = false },
+                                onFailure = { e ->
+                                    scanInProgress = false
+                                    Toast.makeText(context, "${appStrings.scanError}: ${e.message}", Toast.LENGTH_SHORT).show()
                                 }
                             )
+                        }
+
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // Dashboard remains continuously mounted to preserve scroll position and states
+                            if (useNewUi) {
+                                RedesignDashboardScreen(
+                                    viewModel = dashboardViewModel,
+                                    onSettingsClick = { currentScreen = "settings" },
+                                    onDebugClick = {
+                                        debugReturnScreen = "dashboard"
+                                        currentScreen = "debug"
+                                    },
+                                    onAddFoodClick = { mealTimeGuid ->
+                                        preselectedMealTimeGuid = mealTimeGuid
+                                        initialSearchBarcode = null
+                                        initialOpenDraft = false
+                                        currentScreen = "search"
+                                    },
+                                    onAiDraftClick = { mealTimeGuid ->
+                                        preselectedMealTimeGuid = mealTimeGuid
+                                        initialSearchBarcode = null
+                                        initialOpenDraft = true
+                                        currentScreen = "search"
+                                    },
+                                    onScanBarcodeClick = launchBarcodeScan
+                                )
+                            } else {
+                                DashboardScreen(
+                                    viewModel = dashboardViewModel,
+                                    onSettingsClick = { currentScreen = "settings" },
+                                    onDebugClick = {
+                                        debugReturnScreen = "dashboard"
+                                        currentScreen = "debug"
+                                    },
+                                    onAddFoodClick = { mealTimeGuid ->
+                                        preselectedMealTimeGuid = mealTimeGuid
+                                        initialSearchBarcode = null
+                                        initialOpenDraft = false
+                                        currentScreen = "search"
+                                    },
+                                    onScanBarcodeClick = launchBarcodeScan
+                                )
+                            }
 
                             AnimatedVisibility(
                                 visible = currentScreen == "search",
@@ -273,42 +309,88 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 val formattedDate = selectedDate.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
                                 val summary = (dashboardUiState as? DashboardUiState.Success)?.takeIf { it.date == selectedDate }?.summary
-                                SearchScreen(
-                                    viewModel = searchViewModel,
-                                    date = formattedDate,
-                                    preselectedMealTimeGuid = preselectedMealTimeGuid,
-                                    initialBarcode = initialSearchBarcode,
-                                    currentKcal = summary?.kcal ?: 0.0,
-                                    currentProtein = summary?.protein ?: 0.0,
-                                    currentCarbs = summary?.carb ?: 0.0,
-                                    currentFat = summary?.fat ?: 0.0,
-                                    currentFiber = summary?.fiber ?: 0.0,
-                                    currentSugar = summary?.sugar ?: 0.0,
-                                    currentSalt = summary?.salt ?: 0.0,
-                                    onBack = {
-                                        preselectedMealTimeGuid = null
-                                        initialSearchBarcode = null
-                                        currentScreen = "dashboard"
-                                    },
-                                    onFoodAdded = { addedInfo ->
-                                        preselectedMealTimeGuid = null
-                                        initialSearchBarcode = null
-                                        dashboardViewModel.addEntryOptimistic(
-                                            title = addedInfo.title,
-                                            kcal = addedInfo.kcal,
-                                            protein = addedInfo.protein,
-                                            carbs = addedInfo.carbs,
-                                            fat = addedInfo.fat,
-                                            fiber = addedInfo.fiber,
-                                            sugar = addedInfo.sugar,
-                                            salt = addedInfo.salt,
-                                            unitStr = addedInfo.unitStr,
-                                            mealTimeId = addedInfo.mealTimeId
-                                        )
-                                        dashboardViewModel.refresh(silent = true)
-                                        currentScreen = "dashboard"
-                                    }
-                                )
+                                if (useNewUi) {
+                                    RedesignSearchScreen(
+                                        viewModel = searchViewModel,
+                                        date = formattedDate,
+                                        preselectedMealTimeGuid = preselectedMealTimeGuid,
+                                        initialBarcode = initialSearchBarcode,
+                                        initialOpenDraft = initialOpenDraft,
+                                        currentKcal = summary?.kcal ?: 0.0,
+                                        currentProtein = summary?.protein ?: 0.0,
+                                        currentCarbs = summary?.carb ?: 0.0,
+                                        currentFat = summary?.fat ?: 0.0,
+                                        currentFiber = summary?.fiber ?: 0.0,
+                                        currentSugar = summary?.sugar ?: 0.0,
+                                        currentSalt = summary?.salt ?: 0.0,
+                                        onBack = {
+                                            preselectedMealTimeGuid = null
+                                            initialSearchBarcode = null
+                                            initialOpenDraft = false
+                                            currentScreen = "dashboard"
+                                        },
+                                        onFoodsAdded = { addedList ->
+                                            preselectedMealTimeGuid = null
+                                            initialSearchBarcode = null
+                                            initialOpenDraft = false
+                                            addedList.forEach { addedInfo ->
+                                                dashboardViewModel.addEntryOptimistic(
+                                                    title = addedInfo.title,
+                                                    kcal = addedInfo.kcal,
+                                                    protein = addedInfo.protein,
+                                                    carbs = addedInfo.carbs,
+                                                    fat = addedInfo.fat,
+                                                    fiber = addedInfo.fiber,
+                                                    sugar = addedInfo.sugar,
+                                                    salt = addedInfo.salt,
+                                                    unitStr = addedInfo.unitStr,
+                                                    mealTimeId = addedInfo.mealTimeId
+                                                )
+                                            }
+                                            dashboardViewModel.refresh(silent = true)
+                                            currentScreen = "dashboard"
+                                        }
+                                    )
+                                } else {
+                                    SearchScreen(
+                                        viewModel = searchViewModel,
+                                        date = formattedDate,
+                                        preselectedMealTimeGuid = preselectedMealTimeGuid,
+                                        initialBarcode = initialSearchBarcode,
+                                        currentKcal = summary?.kcal ?: 0.0,
+                                        currentProtein = summary?.protein ?: 0.0,
+                                        currentCarbs = summary?.carb ?: 0.0,
+                                        currentFat = summary?.fat ?: 0.0,
+                                        currentFiber = summary?.fiber ?: 0.0,
+                                        currentSugar = summary?.sugar ?: 0.0,
+                                        currentSalt = summary?.salt ?: 0.0,
+                                        onBack = {
+                                            preselectedMealTimeGuid = null
+                                            initialSearchBarcode = null
+                                            initialOpenDraft = false
+                                            currentScreen = "dashboard"
+                                        },
+                                        onFoodAdded = { addedInfo ->
+                                            preselectedMealTimeGuid = null
+                                            initialSearchBarcode = null
+                                            initialOpenDraft = false
+                                            dashboardViewModel.addEntryOptimistic(
+                                                title = addedInfo.title,
+                                                kcal = addedInfo.kcal,
+                                                protein = addedInfo.protein,
+                                                carbs = addedInfo.carbs,
+                                                fat = addedInfo.fat,
+                                                fiber = addedInfo.fiber,
+                                                sugar = addedInfo.sugar,
+                                                salt = addedInfo.salt,
+                                                unitStr = addedInfo.unitStr,
+                                                mealTimeId = addedInfo.mealTimeId
+                                            )
+                                            dashboardViewModel.refresh(silent = true)
+                                            currentScreen = "dashboard"
+                                        }
+                                    )
+                                }
                             }
 
                         AnimatedVisibility(

@@ -57,6 +57,7 @@ fun SettingsScreen(
     val nutrientGoals by viewModel.nutrientGoals.collectAsState()
     val isSyncingGoals by viewModel.isSyncingGoals.collectAsState()
     val currentAppLanguage by viewModel.appLanguage.collectAsState()
+    val useNewUi by viewModel.useNewUi.collectAsState()
 
     val notifPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
@@ -95,7 +96,7 @@ fun SettingsScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF121212),
+                    containerColor = MaterialTheme.colorScheme.background,
                     titleContentColor = Color.White,
                     navigationIconContentColor = Color.White
                 )
@@ -108,7 +109,19 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .verticalScroll(scrollState)
         ) {
-            SettingSectionHeader(strings.appLanguageLabel)
+            SettingSectionHeader(strings.uiStyleSectionHeader)
+            SettingItem(
+                icon = Icons.Default.Settings,
+                title = strings.newUiToggleTitle,
+                subtitle = if (useNewUi) strings.newUiToggleSubNew else strings.newUiToggleSubOld,
+                onClick = { viewModel.toggleUseNewUi(!useNewUi) },
+                trailingContent = {
+                    Switch(
+                        checked = useNewUi,
+                        onCheckedChange = { viewModel.toggleUseNewUi(it) }
+                    )
+                }
+            )
             SettingItem(
                 icon = Icons.Default.Settings,
                 title = strings.appLanguageLabel,
