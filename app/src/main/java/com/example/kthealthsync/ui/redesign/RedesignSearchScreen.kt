@@ -1154,10 +1154,12 @@ private fun RedesignSearchFoodRow(
 
             // Direct Favorite Star toggle on every eligible row
             if (onToggleFavorite != null) {
-                IconButton(
-                    onClick = onToggleFavorite,
-                    enabled = !isTogglingFavorite,
-                    modifier = Modifier.size(36.dp)
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !isTogglingFavorite, onClick = onToggleFavorite),
+                    contentAlignment = Alignment.Center
                 ) {
                     if (isTogglingFavorite) {
                         CircularProgressIndicator(
@@ -1171,22 +1173,21 @@ private fun RedesignSearchFoodRow(
                             imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
                             contentDescription = if (isFav) strings.removeFromFavorites else strings.addToFavorites,
                             tint = if (isFav) RedesignColors.StarGold else RedesignColors.TextMuted,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
+                Spacer(modifier = Modifier.width(6.dp))
             }
 
             // 1-tap Quick-Add (+) button
-            FilledTonalIconButton(
-                onClick = onQuickAdd,
-                enabled = !isQuickAdding,
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = if (lastPortion != null) RedesignColors.MintBg else RedesignColors.Elevated,
-                    contentColor = if (lastPortion != null) RedesignColors.Mint else RedesignColors.TextPrimary
-                ),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.size(36.dp)
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (lastPortion != null) RedesignColors.MintBg else RedesignColors.Elevated)
+                    .clickable(enabled = !isQuickAdding, onClick = onQuickAdd),
+                contentAlignment = Alignment.Center
             ) {
                 if (isQuickAdding) {
                     CircularProgressIndicator(
@@ -1198,6 +1199,7 @@ private fun RedesignSearchFoodRow(
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = strings.add,
+                        tint = if (lastPortion != null) RedesignColors.Mint else RedesignColors.TextPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                 }

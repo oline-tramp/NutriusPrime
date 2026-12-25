@@ -51,6 +51,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -59,9 +61,12 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.kthealthsync.BuildConfig
@@ -200,7 +205,7 @@ fun RedesignDashboardScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -236,7 +241,7 @@ fun RedesignDashboardScreen(
                         ) {
                             Text(
                                 text = dateDisplay,
-                                fontSize = 16.sp,
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = RedesignColors.TextPrimary,
                                 maxLines = 1
@@ -268,37 +273,61 @@ fun RedesignDashboardScreen(
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = {
-                            if (uiState is DashboardUiState.Success) showShareDialog = true
-                            else Toast.makeText(context, strings.noDiaryEntries, Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(38.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(RedesignColors.Card)
+                            .border(1.dp, RedesignColors.Border, RoundedCornerShape(10.dp))
+                            .clickable {
+                                if (uiState is DashboardUiState.Success) showShareDialog = true
+                                else Toast.makeText(context, strings.noDiaryEntries, Toast.LENGTH_SHORT).show()
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Default.Share,
                             contentDescription = strings.shareDayTitle,
                             tint = RedesignColors.TextSecondary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     if (BuildConfig.DEBUG) {
-                        IconButton(onClick = onDebugClick, modifier = Modifier.size(38.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(RedesignColors.Card)
+                                .border(1.dp, RedesignColors.Border, RoundedCornerShape(10.dp))
+                                .clickable(onClick = onDebugClick),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
                                 Icons.Default.Info,
                                 contentDescription = "Debug",
                                 tint = RedesignColors.TextSecondary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    IconButton(onClick = onSettingsClick, modifier = Modifier.size(38.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(RedesignColors.Card)
+                            .border(1.dp, RedesignColors.Border, RoundedCornerShape(10.dp))
+                            .clickable(onClick = onSettingsClick),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             Icons.Default.Settings,
                             contentDescription = strings.settingsTitle,
                             tint = RedesignColors.TextSecondary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -330,7 +359,7 @@ fun RedesignDashboardScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     // 1. Interactive 7-day Week Strip
@@ -482,84 +511,99 @@ fun RedesignDashboardScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     color = RedesignColors.Elevated,
                     border = BorderStroke(1.dp, RedesignColors.BorderStrong),
-                    shadowElevation = 12.dp
+                    shadowElevation = 16.dp
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Text(
                                 text = String.format(strings.selectedCount, selectedEntryIds.size),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
                                 color = RedesignColors.TextPrimary
                             )
-                            TextButton(
-                                onClick = {
-                                    selectedEntryIds = if (selectedEntryIds.size == allValidIds.size) emptySet() else allValidIds
-                                },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = if (selectedEntryIds.size == allValidIds.size) strings.deselectAll else String.format(strings.selectAll, allValidIds.size),
-                                    fontSize = 12.sp,
-                                    color = RedesignColors.Mint
-                                )
-                            }
+                            Text(
+                                text = if (selectedEntryIds.size == allValidIds.size) strings.deselectAll else String.format(strings.selectAll, allValidIds.size),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = RedesignColors.Mint,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        selectedEntryIds = if (selectedEntryIds.size == allValidIds.size) emptySet() else allValidIds
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilledTonalIconButton(
-                                onClick = {
-                                    singleMoveTargetId = null
-                                    showMoveDialog = true
-                                },
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = RedesignColors.Protein.copy(alpha = 0.2f),
-                                    contentColor = RedesignColors.Protein
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.size(36.dp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(RedesignColors.Protein.copy(alpha = 0.2f))
+                                    .clickable {
+                                        singleMoveTargetId = null
+                                        showMoveDialog = true
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = strings.moveAction, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = strings.moveAction,
+                                    tint = RedesignColors.Protein,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
-                            FilledTonalIconButton(
-                                onClick = {
-                                    singleCloneTargetFood = null
-                                    showCloneDialog = true
-                                },
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = RedesignColors.SuccessBg,
-                                    contentColor = RedesignColors.Success
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.size(36.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(RedesignColors.SuccessBg)
+                                    .clickable {
+                                        singleCloneTargetFood = null
+                                        showCloneDialog = true
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = strings.cloneAction, modifier = Modifier.size(17.dp))
+                                Icon(
+                                    Icons.Default.ContentCopy,
+                                    contentDescription = strings.cloneAction,
+                                    tint = RedesignColors.Success,
+                                    modifier = Modifier.size(17.dp)
+                                )
                             }
-                            FilledTonalIconButton(
-                                onClick = {
-                                    singleDeleteTargetId = null
-                                    showDeleteDialog = true
-                                },
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = RedesignColors.DangerBg,
-                                    contentColor = RedesignColors.Danger
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.size(36.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(RedesignColors.DangerBg)
+                                    .clickable {
+                                        singleDeleteTargetId = null
+                                        showDeleteDialog = true
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.Delete, contentDescription = strings.deleteAction, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = strings.deleteAction,
+                                    tint = RedesignColors.Danger,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -842,9 +886,15 @@ private fun WeekDayStrip(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        IconButton(onClick = onPrevWeek, modifier = Modifier.size(28.dp)) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onPrevWeek),
+            contentAlignment = Alignment.Center
+        ) {
             Icon(
                 Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                 contentDescription = null,
@@ -865,16 +915,23 @@ private fun WeekDayStrip(
                     day.format(dayFmt).replace(".", "").take(2).uppercase(locale)
                 }
 
-                Surface(
-                    onClick = { if (!isFuture) onSelectDate(day) },
-                    enabled = !isFuture,
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isSelected) RedesignColors.MintBg else Color.Transparent,
-                    border = if (isSelected) BorderStroke(1.dp, RedesignColors.MintBorder) else null,
-                    modifier = Modifier.weight(1f)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) RedesignColors.MintBg else Color.Transparent)
+                        .then(
+                            if (isSelected) {
+                                Modifier.border(1.dp, RedesignColors.MintBorder, RoundedCornerShape(12.dp))
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable(enabled = !isFuture) { onSelectDate(day) }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Column(
-                        modifier = Modifier.padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -914,10 +971,12 @@ private fun WeekDayStrip(
             }
         }
 
-        IconButton(
-            onClick = onNextWeek,
-            enabled = canGoNextWeek,
-            modifier = Modifier.size(28.dp)
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(enabled = canGoNextWeek, onClick = onNextWeek),
+            contentAlignment = Alignment.Center
         ) {
             Icon(
                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -963,7 +1022,8 @@ private fun HeroEnergyMacroCard(
                     .clip(RoundedCornerShape(10.dp))
                     .clickable {
                         if (summary.kcalBreakdown.isNotEmpty()) onOpenPopup("energy")
-                    },
+                    }
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -972,29 +1032,27 @@ private fun HeroEnergyMacroCard(
                         text = if (goalKcal > 0) {
                             if (isOver) strings.overGoalLabel else strings.remainingLabel
                         } else strings.eatenLabel,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (isOver) RedesignColors.Danger else RedesignColors.TextSecondary
                     )
-                    Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = if (goalKcal > 0) {
                                 if (isOver) "+${abs(diff)}" else "$diff"
                             } else "$kcal",
-                            fontSize = 28.sp,
+                            fontSize = 30.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isOver) RedesignColors.Danger else RedesignColors.TextPrimary,
-                            style = TextStyle(fontFeatureSettings = "tnum")
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            modifier = Modifier.alignByBaseline()
                         )
                         Text(
                             text = strings.kcalUnit,
-                            fontSize = 13.sp,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = RedesignColors.TextSecondary,
-                            modifier = Modifier.padding(bottom = 4.dp)
+                            modifier = Modifier.alignByBaseline()
                         )
                     }
                     if (goalKcal > 0) {
@@ -1007,18 +1065,23 @@ private fun HeroEnergyMacroCard(
                     }
                 }
 
-                // Compact 54dp circular ring
+                // Properly inset 64dp circular progress ring (zero edge clipping)
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(56.dp)
+                    modifier = Modifier.size(64.dp)
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val strokeW = 5.5.dp.toPx()
+                        val strokeW = 6.dp.toPx()
+                        val half = strokeW / 2f
+                        val arcTopLeft = Offset(half, half)
+                        val arcSize = Size(size.width - strokeW, size.height - strokeW)
                         drawArc(
                             color = RedesignColors.Elevated,
                             startAngle = 0f,
                             sweepAngle = 360f,
                             useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
                             style = Stroke(strokeW)
                         )
                         if (progress > 0f) {
@@ -1027,13 +1090,15 @@ private fun HeroEnergyMacroCard(
                                 startAngle = -90f,
                                 sweepAngle = progress * 360f,
                                 useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
                                 style = Stroke(strokeW, cap = StrokeCap.Round)
                             )
                         }
                     }
                     Text(
                         text = if (pct > 999) "999%" else "$pct%",
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = ringColor,
                         style = TextStyle(fontFeatureSettings = "tnum"),
@@ -1042,12 +1107,10 @@ private fun HeroEnergyMacroCard(
                 }
             }
 
-            HorizontalDivider(color = RedesignColors.Border, thickness = 1.dp)
-
-            // 3 Macro columns with sleek progress bars
+            // 3 distinct framed Macro columns so percentages & bars never bleed into neighbors
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 HeroMacroBar(
                     label = strings.protein,
@@ -1094,10 +1157,12 @@ private fun HeroMacroBar(
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(RedesignColors.Input)
+            .border(1.dp, RedesignColors.Border, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1106,7 +1171,7 @@ private fun HeroMacroBar(
         ) {
             Text(
                 text = label,
-                fontSize = 11.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = color,
                 maxLines = 1,
@@ -1124,10 +1189,14 @@ private fun HeroMacroBar(
             }
         }
         Text(
-            text = if (goalInt > 0) "$amtInt / ${goalInt}g" else "${amtInt}g",
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = RedesignColors.TextPrimary,
+            text = buildAnnotatedString {
+                withStyle(SpanStyle(color = RedesignColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)) {
+                    append("$amtInt")
+                }
+                withStyle(SpanStyle(color = RedesignColors.TextMuted, fontWeight = FontWeight.Normal, fontSize = 11.sp)) {
+                    append(if (goalInt > 0) "/${goalInt}g" else "g")
+                }
+            },
             style = TextStyle(fontFeatureSettings = "tnum"),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1153,7 +1222,8 @@ private fun HeroMacroBar(
 }
 
 /**
- * Compact 2x4 Telemetry Grid keeping ALL 8 micronutrients & supplements always visible on first screen.
+ * Uniform 2x4 Telemetry Grid keeping ALL 8 micronutrients & supplements always visible on first screen.
+ * Every tile shares identical height, left-aligned axis, two-tone tabular value, and bottom progress track.
  */
 @Composable
 private fun MicronutrientTelemetryGrid(
@@ -1165,37 +1235,41 @@ private fun MicronutrientTelemetryGrid(
 
     val waterLiters = summary.water / 1000.0
     val waterGoalLiters = if (goals.water >= 50.0) goals.water / 1000.0 else goals.water
-    val waterVal = if (waterGoalLiters >= 0.5) {
-        String.format(Locale.US, "%.1f/%.1fL", waterLiters, waterGoalLiters)
-    } else String.format(Locale.US, "%.1fL", waterLiters)
-    val waterProg = if (waterGoalLiters > 0.0) (waterLiters / waterGoalLiters).toFloat() else null
+    val waterPrimary = String.format(Locale.US, "%.1f", waterLiters)
+    val waterSuffix = if (waterGoalLiters >= 0.5) String.format(Locale.US, "/%.1fL", waterGoalLiters) else "L"
+    val waterProg = if (waterGoalLiters > 0.0) (waterLiters / waterGoalLiters).toFloat() else 0f
 
-    val fiberVal = if (goals.fiber > 0) "${summary.fiber.toInt()}/${goals.fiber.toInt()}g" else "${summary.fiber.toInt()}g"
-    val fiberProg = if (goals.fiber > 0) (summary.fiber / goals.fiber).toFloat() else null
+    val fiberPrimary = "${summary.fiber.toInt()}"
+    val fiberSuffix = if (goals.fiber > 0) "/${goals.fiber.toInt()}g" else "g"
+    val fiberProg = if (goals.fiber > 0) (summary.fiber / goals.fiber).toFloat() else 0f
 
     val sugarOver = goals.sugar > 0 && summary.sugar > goals.sugar
-    val sugarVal = if (goals.sugar > 0) "${summary.sugar.toInt()}/${goals.sugar.toInt()}g" else "${summary.sugar.toInt()}g"
-    val sugarProg = if (goals.sugar > 0) (summary.sugar / goals.sugar).toFloat() else null
+    val sugarPrimary = "${summary.sugar.toInt()}"
+    val sugarSuffix = if (goals.sugar > 0) "/${goals.sugar.toInt()}g" else "g"
+    val sugarProg = if (goals.sugar > 0) (summary.sugar / goals.sugar).toFloat() else 0f
 
     val saltOver = goals.salt > 0 && summary.salt > goals.salt
-    val saltVal = if (goals.salt > 0) {
-        String.format(Locale.US, "%.1f/%.1fg", summary.salt, goals.salt)
-    } else String.format(Locale.US, "%.1fg", summary.salt)
-    val saltProg = if (goals.salt > 0) (summary.salt / goals.salt).toFloat() else null
+    val saltPrimary = String.format(Locale.US, "%.1f", summary.salt)
+    val saltSuffix = if (goals.salt > 0) String.format(Locale.US, "/%.1fg", goals.salt) else "g"
+    val saltProg = if (goals.salt > 0) (summary.salt / goals.salt).toFloat() else 0f
 
     val vfTarget = if (goals.vegFruit > 0) goals.vegFruit else 400.0
     val vfTotal = (summary.vegGrams + summary.fruitGrams).toInt()
+    val vegProg = (summary.vegGrams / vfTarget).toFloat()
+    val fruitProg = (summary.fruitGrams / vfTarget).toFloat()
     val vfProg = (vfTotal / vfTarget).toFloat()
+    val suppProg = if (summary.supplementCount > 0) 1f else 0f
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Row 1: Water, Fiber, Sugar, Salt
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             TelemetryTile(
                 label = strings.water,
-                value = waterVal,
+                primaryValue = waterPrimary,
+                suffix = waterSuffix,
                 progress = waterProg,
                 accentColor = RedesignColors.Water,
                 isAlert = false,
@@ -1204,7 +1278,8 @@ private fun MicronutrientTelemetryGrid(
             )
             TelemetryTile(
                 label = strings.fiber,
-                value = fiberVal,
+                primaryValue = fiberPrimary,
+                suffix = fiberSuffix,
                 progress = fiberProg,
                 accentColor = RedesignColors.Fiber,
                 isAlert = false,
@@ -1213,7 +1288,8 @@ private fun MicronutrientTelemetryGrid(
             )
             TelemetryTile(
                 label = strings.sugar,
-                value = sugarVal,
+                primaryValue = sugarPrimary,
+                suffix = sugarSuffix,
                 progress = sugarProg,
                 accentColor = if (sugarOver) RedesignColors.Danger else RedesignColors.Sugar,
                 isAlert = sugarOver,
@@ -1222,7 +1298,8 @@ private fun MicronutrientTelemetryGrid(
             )
             TelemetryTile(
                 label = strings.salt,
-                value = saltVal,
+                primaryValue = saltPrimary,
+                suffix = saltSuffix,
                 progress = saltProg,
                 accentColor = if (saltOver) RedesignColors.Danger else RedesignColors.Salt,
                 isAlert = saltOver,
@@ -1234,12 +1311,13 @@ private fun MicronutrientTelemetryGrid(
         // Row 2: Veg, Fruit, Veg+Fruit Total, Supps
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             TelemetryTile(
                 label = strings.veg,
-                value = "${summary.vegGrams.toInt()}g",
-                progress = null,
+                primaryValue = "${summary.vegGrams.toInt()}",
+                suffix = "g",
+                progress = vegProg,
                 accentColor = RedesignColors.Veg,
                 isAlert = false,
                 modifier = Modifier.weight(1f),
@@ -1247,8 +1325,9 @@ private fun MicronutrientTelemetryGrid(
             )
             TelemetryTile(
                 label = strings.fruit,
-                value = "${summary.fruitGrams.toInt()}g",
-                progress = null,
+                primaryValue = "${summary.fruitGrams.toInt()}",
+                suffix = "g",
+                progress = fruitProg,
                 accentColor = RedesignColors.Fruit,
                 isAlert = false,
                 modifier = Modifier.weight(1f),
@@ -1256,7 +1335,8 @@ private fun MicronutrientTelemetryGrid(
             )
             TelemetryTile(
                 label = strings.vegFruitTotal,
-                value = "$vfTotal/${vfTarget.toInt()}g",
+                primaryValue = "$vfTotal",
+                suffix = "/${vfTarget.toInt()}g",
                 progress = vfProg,
                 accentColor = RedesignColors.Veg,
                 isAlert = false,
@@ -1265,8 +1345,9 @@ private fun MicronutrientTelemetryGrid(
             )
             TelemetryTile(
                 label = strings.supps,
-                value = "${summary.supplementCount} ${strings.pcs}",
-                progress = null,
+                primaryValue = "${summary.supplementCount}",
+                suffix = " ${strings.pcs}",
+                progress = suppProg,
                 accentColor = RedesignColors.Supp,
                 isAlert = false,
                 modifier = Modifier.weight(1f),
@@ -1279,66 +1360,76 @@ private fun MicronutrientTelemetryGrid(
 @Composable
 private fun TelemetryTile(
     label: String,
-    value: String,
-    progress: Float?,
+    primaryValue: String,
+    suffix: String,
+    progress: Float,
     accentColor: Color,
     isAlert: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (isAlert) RedesignColors.DangerBg else RedesignColors.Card,
-        border = BorderStroke(
-            1.dp,
-            if (isAlert) RedesignColors.Danger.copy(alpha = 0.55f) else RedesignColors.Border
-        ),
+    val tileShape = RoundedCornerShape(12.dp)
+    val bgColor = if (isAlert) RedesignColors.DangerBg else RedesignColors.Card
+    val borderColor = if (isAlert) RedesignColors.Danger.copy(alpha = 0.55f) else RedesignColors.Border
+
+    Column(
         modifier = modifier
+            .height(66.dp)
+            .clip(tileShape)
+            .background(bgColor)
+            .border(1.dp, borderColor, tileShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            color = RedesignColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = buildAnnotatedString {
+                withStyle(
+                    SpanStyle(
+                        color = if (isAlert) RedesignColors.Danger else RedesignColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp
+                    )
+                ) {
+                    append(primaryValue)
+                }
+                withStyle(
+                    SpanStyle(
+                        color = if (isAlert) RedesignColors.Danger.copy(alpha = 0.8f) else RedesignColors.TextMuted,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 10.sp
+                    )
+                ) {
+                    append(suffix)
+                }
+            },
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 5.dp, vertical = 7.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+                .height(3.dp)
+                .clip(RoundedCornerShape(1.5.dp))
+                .background(RedesignColors.Elevated)
         ) {
-            Text(
-                text = label,
-                fontSize = 10.5.sp,
-                color = RedesignColors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = value,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (isAlert) RedesignColors.Danger else RedesignColors.TextPrimary,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (progress != null) {
+            if (progress > 0f) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.85f)
+                        .fillMaxWidth(progress.coerceIn(0f, 1f))
                         .height(3.dp)
                         .clip(RoundedCornerShape(1.5.dp))
-                        .background(RedesignColors.Elevated)
-                ) {
-                    if (progress > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(progress.coerceIn(0f, 1f))
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(1.5.dp))
-                                .background(accentColor)
-                        )
-                    }
-                }
-            } else {
-                Spacer(modifier = Modifier.height(3.dp))
+                        .background(accentColor)
+                )
             }
         }
     }
@@ -1413,17 +1504,20 @@ private fun RedesignMealsSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // Meal Header
+                    // Meal Header (consistent 2-line height & non-bloated 32dp + action)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
                                 collapsedMealIds = if (isExpanded) collapsedMealIds + mealId else collapsedMealIds - mealId
                             }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1458,30 +1552,32 @@ private fun RedesignMealsSection(
                                     )
                                 }
                             }
-                            if (foods.isNotEmpty()) {
-                                Text(
-                                    text = "$mealKcal ${strings.kcalUnit}",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = RedesignColors.Mint,
-                                    style = TextStyle(fontFeatureSettings = "tnum")
-                                )
-                            }
+                            Text(
+                                text = "$mealKcal ${strings.kcalUnit}",
+                                fontSize = 12.sp,
+                                fontWeight = if (foods.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (foods.isNotEmpty()) RedesignColors.Mint else RedesignColors.TextMuted,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
                         }
 
-                        FilledTonalIconButton(
-                            onClick = { onAddFoodToMeal(mealId) },
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = RedesignColors.MintBg,
-                                contentColor = RedesignColors.Mint
-                            ),
-                            shape = RoundedCornerShape(9.dp),
-                            modifier = Modifier.size(32.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(RedesignColors.MintBg)
+                                .clickable { onAddFoodToMeal(mealId) },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = strings.add, modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = strings.add,
+                                tint = RedesignColors.Mint,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
 
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
 
                         Icon(
                             imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
@@ -1493,15 +1589,15 @@ private fun RedesignMealsSection(
 
                     AnimatedVisibility(visible = isExpanded) {
                         Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(color = RedesignColors.Border, thickness = 0.5.dp)
                             if (foods.isEmpty()) {
                                 Text(
                                     text = strings.noEntriesInMeal,
                                     fontSize = 12.sp,
                                     color = RedesignColors.TextMuted,
-                                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                 )
                             } else {
-                                HorizontalDivider(color = RedesignColors.Border, thickness = 0.5.dp)
                                 foods.forEachIndexed { idx, food ->
                                     val foodId = food.id ?: ""
                                     val inMultiSelect = selectedEntryIds.isNotEmpty()
@@ -1529,7 +1625,7 @@ private fun RedesignMealsSection(
                                         HorizontalDivider(
                                             color = RedesignColors.Border,
                                             thickness = 0.5.dp,
-                                            modifier = Modifier.padding(horizontal = 12.dp)
+                                            modifier = Modifier.padding(horizontal = 14.dp)
                                         )
                                     }
                                 }
@@ -1642,7 +1738,7 @@ private fun RedesignFoodEntryRow(
                     onClick = onClick,
                     onLongClick = onLongClick
                 )
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (inMultiSelect) {
@@ -1694,16 +1790,16 @@ private fun RedesignFoodEntryRow(
             Spacer(modifier = Modifier.width(8.dp))
 
             Text(
-                text = "$kcal",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = RedesignColors.TextPrimary,
-                style = TextStyle(fontFeatureSettings = "tnum")
-            )
-            Text(
-                text = " ${strings.kcalUnit}",
-                fontSize = 11.sp,
-                color = RedesignColors.TextMuted
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = RedesignColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)) {
+                        append("$kcal")
+                    }
+                    withStyle(SpanStyle(color = RedesignColors.TextMuted, fontWeight = FontWeight.Normal, fontSize = 11.sp)) {
+                        append(" ${strings.kcalUnit}")
+                    }
+                },
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 1
             )
         }
     }
@@ -1716,33 +1812,36 @@ private fun QuickLogDock(
     onScanClick: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val outerRadius = 24.dp
+    val dockPadding = 6.dp
+    val innerShape = RoundedCornerShape(outerRadius - dockPadding) // exact concentric 18dp
+
     Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = RedesignColors.Elevated.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(outerRadius),
+        color = RedesignColors.Elevated.copy(alpha = 0.97f),
         border = BorderStroke(1.dp, RedesignColors.BorderStrong),
-        shadowElevation = 14.dp
+        shadowElevation = 16.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 7.dp),
+                .padding(dockPadding),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Search button
-            Surface(
-                onClick = onSearchClick,
-                shape = RoundedCornerShape(15.dp),
-                color = RedesignColors.Card,
-                border = BorderStroke(1.dp, RedesignColors.Border),
+            // Equal 1:1:1 width symmetrical buttons without noisy double borders
+            Box(
                 modifier = Modifier
-                    .weight(1.35f)
-                    .height(44.dp)
+                    .weight(1f)
+                    .height(46.dp)
+                    .clip(innerShape)
+                    .background(RedesignColors.Card)
+                    .clickable(onClick = onSearchClick),
+                contentAlignment = Alignment.Center
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         Icons.Default.Search,
@@ -1750,31 +1849,29 @@ private fun QuickLogDock(
                         tint = RedesignColors.TextPrimary,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = strings.quickSearchAction,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = RedesignColors.TextPrimary,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            // AI Draft button
-            Surface(
-                onClick = onAiClick,
-                shape = RoundedCornerShape(15.dp),
-                color = RedesignColors.AiPurpleBg,
-                border = BorderStroke(1.dp, RedesignColors.AiPurple.copy(alpha = 0.4f)),
+            Box(
                 modifier = Modifier
-                    .weight(0.95f)
-                    .height(44.dp)
+                    .weight(1f)
+                    .height(46.dp)
+                    .clip(innerShape)
+                    .background(RedesignColors.AiPurpleBg)
+                    .clickable(onClick = onAiClick),
+                contentAlignment = Alignment.Center
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         Icons.Default.AutoAwesome,
@@ -1782,30 +1879,29 @@ private fun QuickLogDock(
                         tint = RedesignColors.AiPurple,
                         modifier = Modifier.size(17.dp)
                     )
-                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = strings.quickAiAction,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = RedesignColors.AiPurple,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            // Barcode Scan primary mint button
-            Surface(
-                onClick = onScanClick,
-                shape = RoundedCornerShape(15.dp),
-                color = RedesignColors.Mint,
+            Box(
                 modifier = Modifier
-                    .weight(1.1f)
-                    .height(44.dp)
+                    .weight(1f)
+                    .height(46.dp)
+                    .clip(innerShape)
+                    .background(RedesignColors.Mint)
+                    .clickable(onClick = onScanClick),
+                contentAlignment = Alignment.Center
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         Icons.Default.QrCodeScanner,
@@ -1813,13 +1909,13 @@ private fun QuickLogDock(
                         tint = Color(0xFF061511),
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = strings.quickScanAction,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF061511),
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
