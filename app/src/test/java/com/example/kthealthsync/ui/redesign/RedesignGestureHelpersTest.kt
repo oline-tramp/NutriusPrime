@@ -158,4 +158,128 @@ class RedesignGestureHelpersTest {
         assertEquals(listOf(tangerine), pendingDeletesForDate(all, today))
         assertTrue(pendingDeletesForDate(all, today.plusDays(1)).isEmpty())
     }
+
+    @Test
+    fun resolveDaySwipePillSnapshot_rightSwipeRelease_freezesSnapshotWithoutFlippingOrFlashingTomorrow() {
+        val today = LocalDate.of(2026, 12, 26)
+        val yesterday = LocalDate.of(2026, 12, 25)
+
+        // 1. Active right swipe on Today (armed past threshold) -> shows "< Yesterday"
+        val armed = resolveDaySwipePillSnapshot(
+            daySwipeDragPx = 220f,
+            thresholdPx = 180f,
+            selectedDate = today,
+            today = today,
+            previousSnapshot = null
+        )
+        requireNotNull(armed)
+        assertTrue(armed.goingPrev)
+        assertEquals(yesterday, armed.targetDate)
+        assertTrue(armed.isArmed)
+        assertEquals(32f, armed.pillOffsetX, 0.01f)
+
+        // 2. Finger lifts -> daySwipeDragPx resets to 0f while AnimatedVisibility runs fadeOut.
+        // Snapshot MUST remain identical (no flip to goingPrev=false, no offset snap, no 27 Dec flash!).
+        val onRelease = resolveDaySwipePillSnapshot(
+            daySwipeDragPx = 0f,
+            thresholdPx = 180f,
+            selectedDate = today,
+            today = today,
+            previousSnapshot = armed
+        )
+        assertEquals(armed, onRelease)
+
+        // 3. Even if selectedDate already changed to yesterday during fadeOut, pill stays frozen!
+        val afterDateSwitch = resolveDaySwipePillSnapshot(
+            daySwipeDragPx = 0f,
+            thresholdPx = 180f,
+            selectedDate = yesterday,
+            today = today,
+            previousSnapshot = armed
+        )
+        assertEquals(armed, afterDateSwitch)
+    }
+
+    @Test
+    fun resolveDaySwipePillSnapshot_leftSwipeBlockedOnToday_allowedOnPastDay() {
+        val today = LocalDate.of(2026, 12, 26)
+        val yesterday = LocalDate.of(2026, 12, 25)
+
+        // Left swipe on Today must never produce a tomorrow pill
+        val blockedOnToday = resolveDaySwipePillSnapshot(
+            daySwipeDragPx = -120f,
+            thresholdPx = 180f,
+            selectedDate = today,
+            today = today,
+            previousSnapshot = null
+        )
+        assertEquals(null, blockedOnToday)
+
+        // Left swipe on Yesterday shows "Today >"
+        val allowedOnYesterday = resolveDaySwipePillSnapshot(
+            daySwipeDragPx = -120f,
+            thresholdPx = 180f,
+            selectedDate = yesterday,
+            today = today,
+            previousSnapshot = null
+        )
+        requireNotNull(allowedOnYesterday)
+        assertFalse(allowedOnYesterday.goingPrev)
+        assertEquals(today, allowedOnYesterday.targetDate)
+        assertFalse(allowedOnYesterday.isArmed)
+        assertEquals(-19.2f, allowedOnYesterday.pillOffsetX, 0.01f)
+    }
+
+    @Test
+    fun resolveMealDropTarget_splitsLeftMoveAndRightCloneCorrectly() {
+        val bounds = mapOf(
+            "1" to MealHitRect(left = 0f, top = 100f, right = 400f, bottom = 300f),
+            "3" to MealHitRect(left = 0f, top = 320f, right = 400f, bottom = 520f)
+        )
+
+        // Left half of source meal ("1") -> MOVE, invalid (same meal)
+        val sameMealMove = resolveMealDropTarget(
+            pointerX = 100f,
+            pointerY = 200f,
+            sourceMealId = "1",
+            mealBounds = bounds
+        )
+        assertEquals(RedesignDropTarget("1", RedesignDropAction.MOVE, isValid = false), sameMealMove)
+
+        // Right half of source meal ("1") -> CLONE, valid (duplicate in same meal)
+        val sameMealClone = resolveMealDropTarget(
+            pointerX = 250f,
+            pointerY = 200f,
+            sourceMealId = "1",
+            mealBounds = bounds
+        )
+        assertEquals(RedesignDropTarget("1", RedesignDropAction.CLONE, isValid = true), sameMealClone)
+
+        // Left half of another meal ("3") -> MOVE, valid
+        val otherMealMove = resolveMealDropTarget(
+            pointerX = 120f,
+            pointerY = 400f,
+            sourceMealId = "1",
+            mealBounds = bounds
+        )
+        assertEquals(RedesignDropTarget("3", RedesignDropAction.MOVE, isValid = true), otherMealMove)
+
+        // Right half of another meal ("3") -> CLONE, valid
+        val otherMealClone = resolveMealDropTarget(
+            pointerX = 350f,
+            pointerY = 400f,
+            sourceMealId = "1",
+            mealBounds = bounds
+        )
+        assertEquals(RedesignDropTarget("3", RedesignDropAction.CLONE, isValid = true), otherMealClone)
+
+        // Outside all meal bounds -> null
+        val outside = resolveMealDropTarget(
+            pointerX = 150f,
+            pointerY = 310f,
+            sourceMealId = "1",
+            mealBounds = bounds
+        )
+        assertEquals(null, outside)
+    }
 }

@@ -467,14 +467,21 @@ class FakeKalorickeApiService(
         movedRequests.add(Triple(id, timeId, date))
         synchronized(lock) {
             var movedFood: Foodstuff? = null
-            diaryByDate.values.forEach { list ->
+            var sourceDateKey: String? = null
+            diaryByDate.entries.forEach { (dateKey, list) ->
                 val idx = list.indexOfFirst { it.second.id == id }
                 if (idx >= 0) {
                     movedFood = list.removeAt(idx).second
+                    sourceDateKey = dateKey
                 }
             }
             movedFood?.let { food ->
-                val dest = diaryByDate.getOrPut(date) { mutableListOf() }
+                val targetKey = if (date.isBlank() || date == "0") {
+                    sourceDateKey ?: today.format(fmt)
+                } else {
+                    date
+                }
+                val dest = diaryByDate.getOrPut(targetKey) { mutableListOf() }
                 dest.add(timeId to food)
             }
         }

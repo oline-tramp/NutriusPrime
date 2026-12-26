@@ -6,9 +6,14 @@ import android.content.Intent
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -24,6 +29,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,6 +49,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -64,19 +72,26 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -87,6 +102,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.kthealthsync.BuildConfig
 import com.example.kthealthsync.Foodstuff
 import com.example.kthealthsync.MealTime
@@ -100,13 +116,11 @@ import com.example.kthealthsync.domain.util.DailyShareFormatter
 import com.example.kthealthsync.domain.util.MealTimeUtils
 import com.example.kthealthsync.domain.util.NutrientParser
 import com.example.kthealthsync.ui.dashboard.CloneEntriesDialog
-import com.example.kthealthsync.ui.dashboard.DashboardSkeleton
 import com.example.kthealthsync.ui.dashboard.DashboardUiState
 import com.example.kthealthsync.ui.dashboard.DashboardViewModel
 import com.example.kthealthsync.ui.dashboard.MoveEntriesDialog
 import com.example.kthealthsync.ui.dashboard.RecursiveBreakdownItem
 import com.example.kthealthsync.ui.dashboard.ShareOptionsDialog
-import com.example.kthealthsync.ui.dashboard.rememberShimmerBrush
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -207,6 +221,97 @@ fun RedesignDashboardScreen(
 
     val latestFlushPendingDeletes by rememberUpdatedState { flushPendingDeletes() }
 
+    // OLED v2 Drag-and-Drop state (strictly scoped to selectedDate)
+    val scrollState = rememberScrollState()
+    var rootBoxCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var draggedFood by remember { mutableStateOf<RedesignDraggedFood?>(null) }
+    val mealBounds = remember { mutableStateMapOf<String, MealHitRect>() }
+    val mealNames = remember { mutableStateMapOf<String, String>() }
+
+    val activeDropTarget = remember(draggedFood, mealBounds.toMap()) {
+        val drag = draggedFood ?: return@remember null
+        resolveMealDropTarget(
+            pointerX = drag.rootPointer.x,
+            pointerY = drag.rootPointer.y,
+            sourceMealId = drag.sourceMealId,
+            mealBounds = mealBounds
+        )
+    }
+
+    LaunchedEffect(activeDropTarget?.mealId, activeDropTarget?.action) {
+        if (draggedFood != null && activeDropTarget != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    // Gentle edge auto-scroll while dragging near top or bottom of the viewport
+    val edgeZonePx = with(density) { 56.dp.toPx() }
+    val maxAutoScrollStepPx = with(density) { 7.dp.toPx() }
+    LaunchedEffect(draggedFood != null) {
+        while (draggedFood != null) {
+            val drag = draggedFood
+            val coords = rootBoxCoordinates
+            if (drag != null && coords != null && coords.isAttached) {
+                val boxBounds = coords.boundsInRoot()
+                val pointerY = drag.rootPointer.y
+                val deltaY = when {
+                    pointerY < boxBounds.top + edgeZonePx -> {
+                        val ratio = ((boxBounds.top + edgeZonePx - pointerY) / edgeZonePx).coerceIn(0f, 1f)
+                        -maxAutoScrollStepPx * ratio
+                    }
+                    pointerY > boxBounds.bottom - edgeZonePx -> {
+                        val ratio = ((pointerY - (boxBounds.bottom - edgeZonePx)) / edgeZonePx).coerceIn(0f, 1f)
+                        maxAutoScrollStepPx * ratio
+                    }
+                    else -> 0f
+                }
+                if (abs(deltaY) > 0.5f) {
+                    scrollState.scrollBy(deltaY)
+                }
+            }
+            delay(16L)
+        }
+    }
+
+    fun commitDraggedFoodDrop() {
+        val currentDrag = draggedFood ?: return
+        draggedFood = null
+        if (currentDrag.date != selectedDate) return
+        val target = resolveMealDropTarget(
+            pointerX = currentDrag.rootPointer.x,
+            pointerY = currentDrag.rootPointer.y,
+            sourceMealId = currentDrag.sourceMealId,
+            mealBounds = mealBounds
+        ) ?: return
+        if (!target.isValid) return
+
+        flushPendingDeletes()
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        when (target.action) {
+            RedesignDropAction.CLONE -> {
+                viewModel.cloneEntries(listOf(currentDrag.food), target.mealId, null) { success ->
+                    Toast.makeText(
+                        context,
+                        if (success) strings.cloneSuccess else strings.cloneError,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            RedesignDropAction.MOVE -> {
+                val foodId = currentDrag.food.id
+                if (!foodId.isNullOrBlank()) {
+                    viewModel.moveEntries(setOf(foodId), target.mealId, null) { success ->
+                        Toast.makeText(
+                            context,
+                            if (success) strings.moveSuccess else strings.moveError,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
     // Whenever selectedDate changes (from swipe, picker, week strip, or midnight rollover),
     // immediately commit any pending deletions belonging to another date and reset ephemeral selections.
     LaunchedEffect(selectedDate) {
@@ -216,6 +321,9 @@ fun RedesignDashboardScreen(
         singleMoveTargetId = null
         singleDeleteTargetId = null
         singleCloneTargetFood = null
+        draggedFood = null
+        mealBounds.clear()
+        mealNames.clear()
     }
 
     DisposableEffect(Unit) {
@@ -230,7 +338,7 @@ fun RedesignDashboardScreen(
     }
 
     val daySwipeBlocked = showMoveDialog || showDeleteDialog || showCloneDialog ||
-        showEditSheet || selectedEntryIds.isNotEmpty()
+        showEditSheet || selectedEntryIds.isNotEmpty() || draggedFood != null
     val dateSensitiveInteraction = daySwipeBlocked || pendingDeletes.isNotEmpty()
     DisposableEffect(dateSensitiveInteraction) {
         val release = if (dateSensitiveInteraction) viewModel.holdDate() else null
@@ -455,6 +563,7 @@ fun RedesignDashboardScreen(
                 .padding(padding)
                 .consumeWindowInsets(padding)
                 .fillMaxSize()
+                .onGloballyPositioned { rootBoxCoordinates = it }
         ) {
             PullToRefreshBox(
                 isRefreshing = isRefreshing,
@@ -502,8 +611,8 @@ fun RedesignDashboardScreen(
                                         break
                                     }
 
-                                    // If a child (food row swipe or vertical scroll) already consumed this event, yield immediately.
-                                    if (change.isConsumed && axis != SwipeLockAxis.HORIZONTAL) {
+                                    // If a child (food row swipe, drag-and-drop, or vertical scroll) already consumed this event, yield immediately.
+                                    if (latestDaySwipeBlocked || (change.isConsumed && axis != SwipeLockAxis.HORIZONTAL)) {
                                         break
                                     }
 
@@ -546,7 +655,7 @@ fun RedesignDashboardScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(scrollState, enabled = draggedFood == null)
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -572,7 +681,7 @@ fun RedesignDashboardScreen(
 
                     when (val state = uiState) {
                         is DashboardUiState.Loading -> {
-                            DashboardSkeleton(rememberShimmerBrush())
+                            RedesignDashboardSkeleton()
                         }
 
                         is DashboardUiState.Error -> {
@@ -611,7 +720,7 @@ fun RedesignDashboardScreen(
                         is DashboardUiState.Success -> {
                             if (state.date != selectedDate) {
                                 // Never render stale data from a previous day while the newly selected day is loading
-                                DashboardSkeleton(rememberShimmerBrush())
+                                RedesignDashboardSkeleton()
                             } else {
                                 val summary = effectiveSummary ?: state.summary
 
@@ -629,12 +738,38 @@ fun RedesignDashboardScreen(
                                     onOpenPopup = { key -> activePopupKey = key }
                                 )
 
-                                // 4. Expanded Meals directly on Dashboard (no outer DailyDiarySpoiler)
+                                // 4. Expanded Meals directly on Dashboard (with OLED v2 Drag-and-Drop)
                                 RedesignMealsSection(
                                     diaryResponse = effectiveDiaryResponse ?: state.diaryResponse,
                                     dateStr = dateStr,
                                     isToday = isToday,
                                     selectedEntryIds = selectedEntryIds,
+                                    draggedFoodId = draggedFood?.food?.id,
+                                    draggedSourceMealId = draggedFood?.sourceMealId,
+                                    activeDropTarget = activeDropTarget,
+                                    onMealBoundsChanged = { mealId, displayName, rect ->
+                                        if (rect == null) {
+                                            mealBounds.remove(mealId)
+                                        } else {
+                                            mealBounds[mealId] = rect
+                                            mealNames[mealId] = displayName
+                                        }
+                                    },
+                                    onStartDragFood = { food, sourceMealId, rootPointer ->
+                                        draggedFood = RedesignDraggedFood(
+                                            food = food,
+                                            sourceMealId = sourceMealId,
+                                            date = state.date,
+                                            rootPointer = rootPointer
+                                        )
+                                    },
+                                    onDragFood = { rootPointer ->
+                                        draggedFood?.let { current ->
+                                            draggedFood = current.copy(rootPointer = rootPointer)
+                                        }
+                                    },
+                                    onDragFoodEnd = { commitDraggedFoodDrop() },
+                                    onDragFoodCancel = { draggedFood = null },
                                     onToggleSelect = { id ->
                                         selectedEntryIds = if (id in selectedEntryIds) selectedEntryIds - id else selectedEntryIds + id
                                     },
@@ -667,42 +802,54 @@ fun RedesignDashboardScreen(
                 }
             }
 
-            // Subtle floating day-switch indicator while swiping horizontally across dashboard
+            // Subtle floating day-switch indicator while swiping horizontally across dashboard.
+            // Snapshot stays frozen during fadeOut so releasing a right-swipe never flips the arrow
+            // or flashes a wrong/future date (e.g. tomorrow) while animating out.
             val showDaySwipeIndicator = abs(daySwipeDragPx) > 12f &&
                 (daySwipeDragPx > 0f || selectedDate.isBefore(today))
+            var cachedSwipePill by remember { mutableStateOf<DaySwipePillSnapshot?>(null) }
+            val displaySwipePill = resolveDaySwipePillSnapshot(
+                daySwipeDragPx = daySwipeDragPx,
+                thresholdPx = daySwipeThresholdPx,
+                selectedDate = selectedDate,
+                today = today,
+                previousSnapshot = cachedSwipePill
+            )
+            SideEffect {
+                if (displaySwipePill != null && displaySwipePill != cachedSwipePill) {
+                    cachedSwipePill = displaySwipePill
+                }
+            }
             AnimatedVisibility(
-                visible = showDaySwipeIndicator,
+                visible = showDaySwipeIndicator && displaySwipePill != null,
                 enter = fadeIn(tween(110)),
                 exit = fadeOut(tween(140)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 54.dp)
             ) {
-                val goingPrev = daySwipeDragPx > 0f
-                val targetDate = if (goingPrev) selectedDate.minusDays(1) else selectedDate.plusDays(1)
-                val targetLabel = dateLabel(targetDate, today, strings, compact = true)
-                val isArmed = abs(daySwipeDragPx) >= daySwipeThresholdPx
-                val pillOffsetX = (daySwipeDragPx * 0.16f).coerceIn(-32f, 32f)
+                val pill = displaySwipePill ?: return@AnimatedVisibility
+                val targetLabel = dateLabel(pill.targetDate, today, strings, compact = true)
                 Surface(
                     shape = CircleShape,
                     color = Color(0xFF232D3D).copy(alpha = 0.96f),
                     border = BorderStroke(
                         1.dp,
-                        if (isArmed) RedesignColors.Mint.copy(alpha = 0.7f) else Color(0x3DFFFFFF)
+                        if (pill.isArmed) RedesignColors.Mint.copy(alpha = 0.7f) else Color(0x3DFFFFFF)
                     ),
                     shadowElevation = 14.dp,
-                    modifier = Modifier.offset { IntOffset(pillOffsetX.roundToInt(), 0) }
+                    modifier = Modifier.offset { IntOffset(pill.pillOffsetX.roundToInt(), 0) }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        if (goingPrev) {
+                        if (pill.goingPrev) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                                 contentDescription = null,
-                                tint = if (isArmed) RedesignColors.Mint else RedesignColors.TextSecondary,
+                                tint = if (pill.isArmed) RedesignColors.Mint else RedesignColors.TextSecondary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -710,18 +857,30 @@ fun RedesignDashboardScreen(
                             text = targetLabel,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (isArmed) RedesignColors.Mint else RedesignColors.TextPrimary
+                            color = if (pill.isArmed) RedesignColors.Mint else RedesignColors.TextPrimary
                         )
-                        if (!goingPrev) {
+                        if (!pill.goingPrev) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,
-                                tint = if (isArmed) RedesignColors.Mint else RedesignColors.TextSecondary,
+                                tint = if (pill.isArmed) RedesignColors.Mint else RedesignColors.TextSecondary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
                     }
                 }
+            }
+
+            // Floating Drag-and-Drop Ghost Card Overlay
+            draggedFood?.let { dragInfo ->
+                val rootOrigin = rootBoxCoordinates?.takeIf { it.isAttached }?.localToRoot(Offset.Zero) ?: Offset.Zero
+                val targetMealName = activeDropTarget?.mealId?.let { mealNames[it] }
+                RedesignDragGhostOverlay(
+                    dragInfo = dragInfo,
+                    localPointer = dragInfo.rootPointer - rootOrigin,
+                    dropTarget = activeDropTarget,
+                    targetMealName = targetMealName
+                )
             }
 
             // Bottom floating stack: Telegram-style Undo Banner cleanly ABOVE QuickLogDock / Multi-Select Bar
@@ -751,9 +910,9 @@ fun RedesignDashboardScreen(
                     )
                 }
 
-                // Floating Thumb-Zone Quick-Log Dock (when not multi-selecting)
+                // Floating Thumb-Zone Quick-Log Dock (hidden during multi-select or active drag-and-drop)
                 AnimatedVisibility(
-                    visible = selectedEntryIds.isEmpty(),
+                    visible = selectedEntryIds.isEmpty() && draggedFood == null,
                     enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                     exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
                 ) {
@@ -1706,6 +1865,14 @@ private fun RedesignMealsSection(
     dateStr: String,
     isToday: Boolean,
     selectedEntryIds: Set<String>,
+    draggedFoodId: String?,
+    draggedSourceMealId: String?,
+    activeDropTarget: RedesignDropTarget?,
+    onMealBoundsChanged: (mealId: String, displayName: String, rect: MealHitRect?) -> Unit,
+    onStartDragFood: (food: Foodstuff, sourceMealId: String, rootPointer: Offset) -> Unit,
+    onDragFood: (dragAmount: Offset) -> Unit,
+    onDragFoodEnd: () -> Unit,
+    onDragFoodCancel: () -> Unit,
     onToggleSelect: (String) -> Unit,
     onLongPressSelect: (String) -> Unit,
     onAddFoodToMeal: (String) -> Unit,
@@ -1744,7 +1911,13 @@ private fun RedesignMealsSection(
         }
     }
     val emptyMealsCount = mergedMeals.size - primaryMeals.size
-    val visibleMeals = if (showEmptyMeals || primaryMeals.isEmpty()) mergedMeals else primaryMeals
+    val isDraggingAnyFood = draggedFoodId != null
+    // Reveal all meals while dragging so users can drop onto empty meals without expanding them first
+    val visibleMeals = if (showEmptyMeals || primaryMeals.isEmpty() || isDraggingAnyFood) {
+        mergedMeals
+    } else {
+        primaryMeals
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         visibleMeals.forEach { meal ->
@@ -1760,21 +1933,47 @@ private fun RedesignMealsSection(
                     MealTimeUtils.getMealTimeDisplayName(meal, strings)
                 }
 
+                val isDropHovered = activeDropTarget?.mealId == mealId
+                val dropAction = if (isDropHovered) activeDropTarget.action else null
+                val canMoveHere = mealId != draggedSourceMealId
+
+                DisposableEffect(dateStr, mealId) {
+                    onDispose { onMealBoundsChanged(mealId, displayName, null) }
+                }
+
+                val cardBorderColor = when {
+                    isDropHovered && dropAction == RedesignDropAction.CLONE -> RedesignColors.Success
+                    isDropHovered && dropAction == RedesignDropAction.MOVE && canMoveHere -> RedesignColors.Protein
+                    isDropHovered -> RedesignColors.BorderStrong
+                    isActiveNow -> RedesignColors.MintBorder
+                    else -> RedesignColors.Border
+                }
+                val cardBorderWidth = if (isDropHovered && (dropAction == RedesignDropAction.CLONE || canMoveHere)) 1.5.dp else 1.dp
+
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = RedesignColors.Card,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isActiveNow) RedesignColors.MintBorder else RedesignColors.Border
-                    ),
-                    modifier = Modifier.fillMaxWidth()
+                    border = BorderStroke(cardBorderWidth, cardBorderColor),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { testTag = "meal_card_$mealId" }
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) {
+                                val r = coords.boundsInRoot()
+                                onMealBoundsChanged(
+                                    mealId,
+                                    displayName,
+                                    MealHitRect(r.left, r.top, r.right, r.bottom)
+                                )
+                            }
+                        }
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         // Meal Header (consistent 2-line height & non-bloated 32dp + action)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
+                                .clickable(enabled = !isDraggingAnyFood) {
                                     collapsedMealIds = if (isExpanded) collapsedMealIds + mealId else collapsedMealIds - mealId
                                 }
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -1832,7 +2031,7 @@ private fun RedesignMealsSection(
                                     .size(32.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(RedesignColors.MintBg)
-                                    .clickable { onAddFoodToMeal(mealId) },
+                                    .clickable(enabled = !isDraggingAnyFood) { onAddFoodToMeal(mealId) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -1853,6 +2052,96 @@ private fun RedesignMealsSection(
                             )
                         }
 
+                        // Split Drop-Zone Indicator when hovering a dragged food over this meal card
+                        AnimatedVisibility(visible = isDropHovered) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val moveSelected = dropAction == RedesignDropAction.MOVE && canMoveHere
+                                val cloneSelected = dropAction == RedesignDropAction.CLONE
+
+                                // Left half: Move
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            when {
+                                                moveSelected -> RedesignColors.Protein.copy(alpha = 0.24f)
+                                                canMoveHere -> RedesignColors.Protein.copy(alpha = 0.08f)
+                                                else -> RedesignColors.Elevated.copy(alpha = 0.7f)
+                                            }
+                                        )
+                                        .border(
+                                            width = if (moveSelected) 1.5.dp else 1.dp,
+                                            color = when {
+                                                moveSelected -> RedesignColors.Protein
+                                                canMoveHere -> RedesignColors.Protein.copy(alpha = 0.35f)
+                                                else -> RedesignColors.Border
+                                            },
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .padding(vertical = 8.dp, horizontal = 8.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = null,
+                                        tint = if (canMoveHere) RedesignColors.Protein else RedesignColors.TextMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (canMoveHere) strings.moveAction else strings.sameMealHint,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (moveSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (canMoveHere) RedesignColors.Protein else RedesignColors.TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                // Right half: Clone
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (cloneSelected) RedesignColors.Success.copy(alpha = 0.24f)
+                                            else RedesignColors.Success.copy(alpha = 0.08f)
+                                        )
+                                        .border(
+                                            width = if (cloneSelected) 1.5.dp else 1.dp,
+                                            color = if (cloneSelected) RedesignColors.Success else RedesignColors.Success.copy(alpha = 0.35f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .padding(vertical = 8.dp, horizontal = 8.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ContentCopy,
+                                        contentDescription = null,
+                                        tint = RedesignColors.Success,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = strings.cloneAction,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (cloneSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = RedesignColors.Success,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
                         AnimatedVisibility(visible = isExpanded) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 HorizontalDivider(color = RedesignColors.Border, thickness = 0.5.dp)
@@ -1869,6 +2158,7 @@ private fun RedesignMealsSection(
                                         val isSyncing = isOptimisticTempId(food.id)
                                         val inMultiSelect = selectedEntryIds.isNotEmpty()
                                         val isSelected = !isSyncing && foodId in selectedEntryIds
+                                        val isBeingDragged = !isSyncing && draggedFoodId != null && draggedFoodId == foodId
 
                                         key(dateStr, mealId, foodId.ifBlank { "idx_$idx" }) {
                                             RedesignFoodEntryRow(
@@ -1878,8 +2168,18 @@ private fun RedesignMealsSection(
                                                 isSyncing = isSyncing,
                                                 inMultiSelect = inMultiSelect,
                                                 isSelected = isSelected,
+                                                isBeingDragged = isBeingDragged,
+                                                isDraggingAnyFood = isDraggingAnyFood,
+                                                onStartDrag = { rootPointer ->
+                                                    if (!isSyncing && !inMultiSelect) {
+                                                        onStartDragFood(food, mealId, rootPointer)
+                                                    }
+                                                },
+                                                onDrag = onDragFood,
+                                                onDragEnd = onDragFoodEnd,
+                                                onDragCancel = onDragFoodCancel,
                                                 onClick = {
-                                                    if (isSyncing) return@RedesignFoodEntryRow
+                                                    if (isSyncing || isDraggingAnyFood) return@RedesignFoodEntryRow
                                                     if (inMultiSelect) {
                                                         onToggleSelect(foodId)
                                                     } else {
@@ -1887,13 +2187,13 @@ private fun RedesignMealsSection(
                                                     }
                                                 },
                                                 onLongClick = {
-                                                    if (!isSyncing) onLongPressSelect(foodId)
+                                                    if (!isSyncing && !isDraggingAnyFood) onLongPressSelect(foodId)
                                                 },
                                                 onSwipeClone = {
-                                                    if (!isSyncing) onSwipeClone(food, mealId)
+                                                    if (!isSyncing && !isDraggingAnyFood) onSwipeClone(food, mealId)
                                                 },
                                                 onSwipeDelete = {
-                                                    if (!isSyncing) onSwipeDelete(food, mealId, displayName)
+                                                    if (!isSyncing && !isDraggingAnyFood) onSwipeDelete(food, mealId, displayName)
                                                 }
                                             )
                                         }
@@ -1914,7 +2214,7 @@ private fun RedesignMealsSection(
             }
         }
 
-        if (emptyMealsCount > 0 && primaryMeals.isNotEmpty()) {
+        if (emptyMealsCount > 0 && primaryMeals.isNotEmpty() && !isDraggingAnyFood) {
             TextButton(
                 onClick = { showEmptyMeals = !showEmptyMeals },
                 modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -1939,6 +2239,12 @@ private fun RedesignFoodEntryRow(
     isSyncing: Boolean,
     inMultiSelect: Boolean,
     isSelected: Boolean,
+    isBeingDragged: Boolean,
+    isDraggingAnyFood: Boolean,
+    onStartDrag: (Offset) -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onSwipeClone: () -> Unit,
@@ -1957,6 +2263,7 @@ private fun RedesignFoodEntryRow(
     val fat = round(NutrientParser.parseNutrient(food.fat)).toLong()
 
     var rowWidthPx by remember { mutableFloatStateOf(0f) }
+    var handleCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var visualOffsetPx by remember(dateStr, mealId, food.id) { mutableFloatStateOf(0f) }
     var rawPullPx by remember(dateStr, mealId, food.id) { mutableFloatStateOf(0f) }
     var snapJob by remember(dateStr, mealId, food.id) { mutableStateOf<Job?>(null) }
@@ -1990,6 +2297,11 @@ private fun RedesignFoodEntryRow(
     val latestOnSwipeClone by rememberUpdatedState(onSwipeClone)
     val latestDeleteThresholdPx by rememberUpdatedState(deleteThresholdPx)
     val latestCloneThresholdPx by rememberUpdatedState(cloneThresholdPx)
+    val latestIsDraggingAnyFood by rememberUpdatedState(isDraggingAnyFood)
+    val latestOnStartDrag by rememberUpdatedState(onStartDrag)
+    val latestOnDrag by rememberUpdatedState(onDrag)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
 
     fun animateBackToRest() {
         snapJob?.cancel()
@@ -2019,6 +2331,7 @@ private fun RedesignFoodEntryRow(
                 if (inMultiSelect || isSyncing) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (latestIsDraggingAnyFood) return@awaitEachGesture
                     val pointerId = down.id
                     var totalDx = 0f
                     var totalDy = 0f
@@ -2048,6 +2361,11 @@ private fun RedesignFoodEntryRow(
                                         latestOnSwipeClone()
                                     }
                                 }
+                                break
+                            }
+
+                            // If drag-and-drop handle took ownership of this pointer, yield immediately.
+                            if (latestIsDraggingAnyFood || (change.isConsumed && axis != SwipeLockAxis.HORIZONTAL)) {
                                 break
                             }
 
@@ -2162,91 +2480,156 @@ private fun RedesignFoodEntryRow(
             }
         }
 
-        // Foreground food row
+        // Foreground food row: drag handle is a sibling of combinedClickable so hold-to-drag
+        // NEVER triggers multi-select onLongClick.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(visualOffsetPx.roundToInt(), 0) }
-                .alpha(if (isSyncing) 0.65f else 1f)
-                .background(if (isSelected) RedesignColors.MintBg else RedesignColors.Card)
-                .combinedClickable(
-                    enabled = !isSyncing,
-                    onClick = onClick,
-                    onLongClick = onLongClick
+                .alpha(
+                    when {
+                        isBeingDragged -> 0.32f
+                        isSyncing -> 0.65f
+                        else -> 1f
+                    }
                 )
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .background(if (isSelected) RedesignColors.MintBg else RedesignColors.Card),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (inMultiSelect) {
-                Icon(
-                    imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                    contentDescription = null,
-                    tint = if (isSelected) RedesignColors.Mint else RedesignColors.TextMuted,
+            if (!inMultiSelect && !isSyncing) {
+                Box(
                     modifier = Modifier
-                        .padding(end = 10.dp)
-                        .size(20.dp)
-                )
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = title,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = RedesignColors.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(start = 4.dp)
+                        .size(width = 30.dp, height = 42.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isBeingDragged) RedesignColors.Protein.copy(alpha = 0.2f) else Color.Transparent)
+                        .semantics { testTag = "drag_handle_${food.id ?: ""}" }
+                        .onGloballyPositioned { handleCoordinates = it }
+                        .pointerInput(dateStr, mealId, food.id) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { localOffset ->
+                                    val coords = handleCoordinates
+                                    val rootStart = if (coords != null && coords.isAttached) {
+                                        coords.localToRoot(localOffset)
+                                    } else {
+                                        Offset.Zero
+                                    }
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    latestOnStartDrag(rootStart)
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val coords = handleCoordinates
+                                    if (coords != null && coords.isAttached) {
+                                        latestOnDrag(coords.localToRoot(change.position))
+                                    }
+                                },
+                                onDragEnd = {
+                                    latestOnDragEnd()
+                                },
+                                onDragCancel = {
+                                    latestOnDragCancel()
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    food.unit?.takeIf { it.isNotBlank() }?.let { unit ->
-                        Text(
-                            text = unit,
-                            fontSize = 11.5.sp,
-                            color = RedesignColors.TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Text(
-                        text = "${strings.proteinShort}$protein · ${strings.carbsShort}$carbs · ${strings.fatShort}$fat",
-                        fontSize = 11.sp,
-                        color = RedesignColors.TextMuted,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                        maxLines = 1
+                    Icon(
+                        imageVector = Icons.Default.DragIndicator,
+                        contentDescription = strings.dragToMealHint,
+                        tint = if (isBeingDragged) RedesignColors.Protein else RedesignColors.TextMuted.copy(alpha = 0.55f),
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .combinedClickable(
+                        enabled = !isSyncing && !isDraggingAnyFood,
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
+                    .padding(
+                        start = if (!inMultiSelect && !isSyncing) 2.dp else 14.dp,
+                        end = 14.dp,
+                        top = 10.dp,
+                        bottom = 10.dp
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (inMultiSelect) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (isSelected) RedesignColors.Mint else RedesignColors.TextMuted,
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .size(20.dp)
+                    )
+                }
 
-            if (isSyncing) {
-                CircularProgressIndicator(
-                    modifier = Modifier
-                        .padding(end = 6.dp)
-                        .size(12.dp),
-                    strokeWidth = 1.5.dp,
-                    color = RedesignColors.Mint
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = title,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = RedesignColors.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        food.unit?.takeIf { it.isNotBlank() }?.let { unit ->
+                            Text(
+                                text = unit,
+                                fontSize = 11.5.sp,
+                                color = RedesignColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "${strings.proteinShort}$protein · ${strings.carbsShort}$carbs · ${strings.fatShort}$fat",
+                            fontSize = 11.sp,
+                            color = RedesignColors.TextMuted,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                if (isSyncing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(12.dp),
+                        strokeWidth = 1.5.dp,
+                        color = RedesignColors.Mint
+                    )
+                }
+
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = RedesignColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)) {
+                            append("$kcal")
+                        }
+                        withStyle(SpanStyle(color = RedesignColors.TextMuted, fontWeight = FontWeight.Normal, fontSize = 11.sp)) {
+                            append(" ${strings.kcalUnit}")
+                        }
+                    },
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    maxLines = 1
                 )
             }
-
-            Text(
-                text = buildAnnotatedString {
-                    withStyle(SpanStyle(color = RedesignColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)) {
-                        append("$kcal")
-                    }
-                    withStyle(SpanStyle(color = RedesignColors.TextMuted, fontWeight = FontWeight.Normal, fontSize = 11.sp)) {
-                        append(" ${strings.kcalUnit}")
-                    }
-                },
-                style = TextStyle(fontFeatureSettings = "tnum"),
-                maxLines = 1
-            )
         }
     }
 }
@@ -2520,3 +2903,461 @@ private fun QuickLogDock(
         }
     }
 }
+
+private data class RedesignDraggedFood(
+    val food: Foodstuff,
+    val sourceMealId: String,
+    val date: LocalDate,
+    val rootPointer: Offset
+)
+
+@Composable
+private fun RedesignDragGhostOverlay(
+    dragInfo: RedesignDraggedFood,
+    localPointer: Offset,
+    dropTarget: RedesignDropTarget?,
+    targetMealName: String?
+) {
+    val strings = LocalAppStrings.current
+    val density = LocalDensity.current
+    val food = dragInfo.food
+    val title = food.title ?: food.name ?: food.nazev ?: strings.unnamedFood
+    val kcal = round(NutrientParser.parseNutrient(food.energy)).toLong()
+
+    var containerWidthPx by remember { mutableStateOf(0f) }
+    var containerHeightPx by remember { mutableStateOf(0f) }
+    var ghostWidthPx by remember { mutableStateOf(0f) }
+    var ghostHeightPx by remember { mutableStateOf(0f) }
+
+    val edgeMarginPx = with(density) { 10.dp.toPx() }
+    val thumbLiftPx = with(density) { 40.dp.toPx() }
+
+    val borderColor = when {
+        dropTarget == null -> RedesignColors.Mint.copy(alpha = 0.72f)
+        dropTarget.action == RedesignDropAction.CLONE -> RedesignColors.Success
+        dropTarget.isValid -> RedesignColors.Protein
+        else -> RedesignColors.Danger.copy(alpha = 0.8f)
+    }
+
+    val statusColor = when {
+        dropTarget == null -> RedesignColors.TextSecondary
+        dropTarget.action == RedesignDropAction.CLONE -> RedesignColors.Success
+        dropTarget.isValid -> RedesignColors.Protein
+        else -> RedesignColors.Danger
+    }
+
+    val mealLabel = targetMealName ?: strings.meal
+    val statusText = when {
+        dropTarget == null -> strings.dragToMealHint
+        dropTarget.action == RedesignDropAction.CLONE -> "${strings.cloneAction} \u2192 $mealLabel"
+        dropTarget.isValid -> "${strings.moveAction} \u2192 $mealLabel"
+        else -> strings.sameMealHint
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(100f)
+            .onSizeChanged { size ->
+                containerWidthPx = size.width.toFloat()
+                containerHeightPx = size.height.toFloat()
+            }
+    ) {
+        val rawX = localPointer.x - ghostWidthPx / 2f
+        val rawY = localPointer.y - ghostHeightPx - thumbLiftPx
+        val maxX = (containerWidthPx - ghostWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+        val maxY = (containerHeightPx - ghostHeightPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+        val clampedX = if (containerWidthPx > 0f) rawX.coerceIn(edgeMarginPx, maxX) else rawX
+        val clampedY = if (containerHeightPx > 0f) rawY.coerceIn(edgeMarginPx, maxY) else rawY
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = RedesignColors.Elevated.copy(alpha = 0.96f),
+            border = BorderStroke(1.5.dp, borderColor),
+            shadowElevation = 18.dp,
+            modifier = Modifier
+                .widthIn(min = 200.dp, max = 280.dp)
+                .semantics { testTag = "redesign_drag_ghost" }
+                .onSizeChanged { size ->
+                    ghostWidthPx = size.width.toFloat()
+                    ghostHeightPx = size.height.toFloat()
+                }
+                .graphicsLayer {
+                    translationX = clampedX
+                    translationY = clampedY
+                    scaleX = 1.02f
+                    scaleY = 1.02f
+                }
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DragIndicator,
+                        contentDescription = null,
+                        tint = borderColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = title,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = RedesignColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "$kcal",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = RedesignColors.Mint,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(statusColor.copy(alpha = 0.14f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    if (dropTarget != null && dropTarget.isValid) {
+                        Icon(
+                            imageVector = if (dropTarget.action == RedesignDropAction.CLONE) {
+                                Icons.Default.ContentCopy
+                            } else {
+                                Icons.AutoMirrored.Filled.ArrowForward
+                            },
+                            contentDescription = null,
+                            tint = statusColor,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                    Text(
+                        text = statusText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = statusColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberRedesignShimmerBrush(): Brush {
+    val transition = rememberInfiniteTransition(label = "redesign_shimmer")
+    val translate by transition.animateFloat(
+        initialValue = -300f,
+        targetValue = 900f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "redesign_shimmer_x"
+    )
+    return Brush.linearGradient(
+        colors = listOf(
+            RedesignColors.Elevated.copy(alpha = 0.72f),
+            Color(0xFF28354A).copy(alpha = 0.92f),
+            RedesignColors.Elevated.copy(alpha = 0.72f)
+        ),
+        start = Offset(translate, 0f),
+        end = Offset(translate + 260f, 180f)
+    )
+}
+
+/**
+ * Dedicated OLED v2 skeleton matching the exact geometry of HeroEnergyMacroCard,
+ * MicronutrientTelemetryGrid (2x4), and RedesignMealsSection cards so switching to
+ * an uncached day never flashes the Classic UI skeleton.
+ */
+@Composable
+internal fun RedesignDashboardSkeleton() {
+    val shimmer = rememberRedesignShimmerBrush()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { testTag = "redesign_dashboard_skeleton" },
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. HeroEnergyMacroCard skeleton (18dp card, left energy stats + 64dp ring, 3 framed macro cols)
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = RedesignColors.Card,
+            border = BorderStroke(1.dp, RedesignColors.Border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .width(64.dp)
+                                .height(11.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(shimmer)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(126.dp)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(shimmer)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(92.dp)
+                                .height(11.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(shimmer)
+                        )
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val strokeW = 6.dp.toPx()
+                            val half = strokeW / 2f
+                            drawArc(
+                                brush = shimmer,
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = Offset(half, half),
+                                size = Size(size.width - strokeW, size.height - strokeW),
+                                style = Stroke(strokeW)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(26.dp)
+                                .height(11.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(shimmer)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    repeat(3) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(RedesignColors.Input)
+                                .border(1.dp, RedesignColors.Border, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(36.dp)
+                                        .height(10.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(shimmer)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(22.dp)
+                                        .height(10.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(shimmer)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(54.dp)
+                                    .height(13.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(shimmer)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(shimmer)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. MicronutrientTelemetryGrid skeleton (2 rows x 4 uniform 66dp tiles)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            repeat(2) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    repeat(4) {
+                        val tileShape = RoundedCornerShape(12.dp)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(66.dp)
+                                .clip(tileShape)
+                                .background(RedesignColors.Card)
+                                .border(1.dp, RedesignColors.Border, tileShape)
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.Start,
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(34.dp)
+                                    .height(9.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(shimmer)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(44.dp)
+                                    .height(12.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(shimmer)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(1.5.dp))
+                                    .background(shimmer)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. RedesignMealsSection skeleton (3 OLED v2 meal cards, first expanded with 2 food rows)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            repeat(3) { cardIndex ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = RedesignColors.Card,
+                    border = BorderStroke(1.dp, RedesignColors.Border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(if (cardIndex == 0) 84.dp else 72.dp)
+                                        .height(15.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(shimmer)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(48.dp)
+                                        .height(12.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(shimmer)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(shimmer)
+                            )
+                        }
+
+                        if (cardIndex == 0) {
+                            HorizontalDivider(color = RedesignColors.Border, thickness = 1.dp)
+                            repeat(2) { rowIdx ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(if (rowIdx == 0) 0.68f else 0.54f)
+                                                .height(13.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(shimmer)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.42f)
+                                                .height(10.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(shimmer)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .width(42.dp)
+                                            .height(15.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(shimmer)
+                                    )
+                                }
+                                if (rowIdx == 0) {
+                                    HorizontalDivider(
+                                        color = RedesignColors.Border.copy(alpha = 0.6f),
+                                        thickness = 0.5.dp,
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

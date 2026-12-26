@@ -393,4 +393,119 @@ class NutriusE2ERedesignTest {
             fakeApi.fetchedDates.contains("27.12.2026")
         )
     }
+
+    @Test
+    fun test07_oledSkeleton_displayedOnUncachedDaySwitch() {
+        launchApp()
+        waitForText("Мандаринка")
+
+        // Delay the next uncached day fetch so we can verify & capture the OLED v2 skeleton
+        fakeApi.networkDelayMs = 2_000L
+        composeRule.onNodeWithText("24").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("redesign_dashboard_skeleton")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("redesign_dashboard_skeleton").assertIsDisplayed()
+        saveScreenshot("09_oled_v2_skeleton.png")
+
+        // Once network responds, skeleton disappears cleanly
+        fakeApi.networkDelayMs = 0L
+        composeRule.waitUntil(timeoutMillis = 6_000) {
+            composeRule.onAllNodesWithTag("redesign_dashboard_skeleton")
+                .fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun test08_oledDragAndDrop_moveToAutoExpandedMeal_andCloneInSameMeal() {
+        launchApp()
+        waitForText("Мандаринка")
+
+        // Scroll Breakfast & meals comfortably into the middle of the screen so we don't hit the bottom edge auto-scroll zone
+        composeRule.onRoot().performTouchInput {
+            swipeUp(startY = bottom * 0.72f, endY = top + (bottom - top) * 0.34f, durationMillis = 250)
+        }
+        composeRule.waitForIdle()
+
+        // 1. Drag Мандаринка from Breakfast ("1") onto the LEFT half of auto-expanded Morning Snack ("2") -> MOVE
+        val handleBounds = composeRule.onNodeWithTag("drag_handle_today_tangerine")
+            .fetchSemanticsNode().boundsInRoot
+        val startOffset = handleBounds.center
+
+        // Hold past long-press timeout to initiate drag, which also reveals empty meals (e.g. meal_card_2)
+        composeRule.onRoot().performTouchInput {
+            down(startOffset)
+            advanceEventTime(700)
+            moveBy(Offset(2f, 2f), delayMillis = 50)
+        }
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("redesign_drag_ghost")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        // Empty meal_card_2 must auto-expand while dragging!
+        composeRule.onNodeWithTag("meal_card_2").assertIsDisplayed()
+        // Multi-select must NOT have been triggered by holding the drag handle
+        composeRule.onNodeWithText("Выбрано:", substring = true).assertDoesNotExist()
+
+        val targetMeal2 = composeRule.onNodeWithTag("meal_card_2").fetchSemanticsNode().boundsInRoot
+        val moveTargetOffset = Offset(
+            x = targetMeal2.left + targetMeal2.width * 0.25f,
+            y = targetMeal2.center.y
+        )
+        composeRule.onRoot().performTouchInput {
+            moveTo(moveTargetOffset, delayMillis = 220)
+        }
+        composeRule.waitForIdle()
+        saveScreenshot("10_oled_v2_drag_move.png")
+
+        composeRule.onRoot().performTouchInput {
+            up()
+        }
+
+        // Server must receive a same-day MOVE ("0") of today_tangerine -> meal "2"
+        composeRule.waitUntil(timeoutMillis = 6_000) {
+            fakeApi.movedRequests.any { it.first == "today_tangerine" && it.second == "2" }
+        }
+        assertTrue(
+            "Drag-Move must target meal 2 on same day ('0')",
+            fakeApi.movedRequests.any {
+                it.first == "today_tangerine" && it.second == "2" && it.third == "0"
+            }
+        )
+
+        // 2. Drag Кофе с молоком onto the RIGHT half of its own Breakfast card ("1") -> CLONE
+        val coffeeHandle = composeRule.onNodeWithTag("drag_handle_today_coffee")
+            .fetchSemanticsNode().boundsInRoot
+        val meal1Bounds = composeRule.onNodeWithTag("meal_card_1")
+            .fetchSemanticsNode().boundsInRoot
+        val cloneTargetOffset = Offset(
+            x = meal1Bounds.left + meal1Bounds.width * 0.78f,
+            y = meal1Bounds.center.y
+        )
+
+        composeRule.onRoot().performTouchInput {
+            down(coffeeHandle.center)
+            advanceEventTime(700)
+            moveTo(cloneTargetOffset, delayMillis = 240)
+        }
+        composeRule.waitForIdle()
+        saveScreenshot("11_oled_v2_drag_clone.png")
+
+        composeRule.onRoot().performTouchInput {
+            up()
+        }
+
+        // Server must receive a CLONE (addFoodstuff) of guid_coffee into meal "1" on Today's date
+        composeRule.waitUntil(timeoutMillis = 6_000) {
+            fakeApi.addedFoodRequests.any { it.guid == "guid_coffee" && it.diaryTimeGuid == "1" }
+        }
+        assertTrue(
+            "Drag-Clone must target meal 1 on 26.12.2026",
+            fakeApi.addedFoodRequests.any {
+                it.guid == "guid_coffee" && it.diaryTimeGuid == "1" && it.date == "26.12.2026"
+            }
+        )
+    }
 }

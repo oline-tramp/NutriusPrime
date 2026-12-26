@@ -148,3 +148,79 @@ internal fun subtractPendingFoodsFromSummary(
         water = (summary.water - dWater).coerceAtLeast(0.0)
     )
 }
+
+internal data class DaySwipePillSnapshot(
+    val goingPrev: Boolean,
+    val targetDate: LocalDate,
+    val isArmed: Boolean,
+    val pillOffsetX: Float
+)
+
+/**
+ * Computes the floating day-swipe pill state while dragging.
+ * When the swipe ends ([daySwipeDragPx] resets to 0f while AnimatedVisibility runs fadeOut),
+ * returns [previousSnapshot] unchanged so the fading pill never flips arrow direction,
+ * snaps back to 0px, or flashes a wrong/future date (e.g. tomorrow).
+ */
+internal fun resolveDaySwipePillSnapshot(
+    daySwipeDragPx: Float,
+    thresholdPx: Float,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    previousSnapshot: DaySwipePillSnapshot?
+): DaySwipePillSnapshot? {
+    val active = abs(daySwipeDragPx) > 12f &&
+        (daySwipeDragPx > 0f || selectedDate.isBefore(today))
+    if (!active) return previousSnapshot
+    val goingPrev = daySwipeDragPx > 0f
+    val targetDate = if (goingPrev) selectedDate.minusDays(1) else selectedDate.plusDays(1)
+    return DaySwipePillSnapshot(
+        goingPrev = goingPrev,
+        targetDate = targetDate,
+        isArmed = abs(daySwipeDragPx) >= thresholdPx,
+        pillOffsetX = (daySwipeDragPx * 0.16f).coerceIn(-32f, 32f)
+    )
+}
+
+internal enum class RedesignDropAction {
+    MOVE,
+    CLONE
+}
+
+internal data class MealHitRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+) {
+    val centerX: Float get() = (left + right) * 0.5f
+    fun contains(x: Float, y: Float): Boolean = x in left..right && y in top..bottom
+}
+
+internal data class RedesignDropTarget(
+    val mealId: String,
+    val action: RedesignDropAction,
+    val isValid: Boolean
+)
+
+/**
+ * Resolves which meal card and split drop zone (left = Move, right = Clone)
+ * the dragged food pointer currently hovers over.
+ * - Left half of a different meal -> MOVE (valid)
+ * - Left half of the source meal  -> MOVE (invalid, same meal)
+ * - Right half of any meal        -> CLONE (valid, including duplicating within same meal)
+ */
+internal fun resolveMealDropTarget(
+    pointerX: Float,
+    pointerY: Float,
+    sourceMealId: String,
+    mealBounds: Map<String, MealHitRect>
+): RedesignDropTarget? {
+    val match = mealBounds.entries.firstOrNull { (_, rect) -> rect.contains(pointerX, pointerY) }
+        ?: return null
+    val (mealId, rect) = match
+    val action = if (pointerX >= rect.centerX) RedesignDropAction.CLONE else RedesignDropAction.MOVE
+    val isValid = action == RedesignDropAction.CLONE || mealId != sourceMealId
+    return RedesignDropTarget(mealId = mealId, action = action, isValid = isValid)
+}
+
