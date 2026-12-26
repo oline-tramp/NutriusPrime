@@ -26,8 +26,10 @@ import kotlinx.coroutines.launch
 class SearchViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as? NutriusApplication
-    private val prefs = app?.preferencesManager ?: PreferencesManager(application)
-    private val repository = app?.repository ?: KalorickeRepository(prefs = prefs)
+    private val fallbackPrefs by lazy { PreferencesManager(application) }
+    private val fallbackRepository by lazy { KalorickeRepository(prefs = fallbackPrefs) }
+    private val prefs get() = app?.preferencesManager ?: fallbackPrefs
+    private val repository get() = app?.repository ?: fallbackRepository
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()

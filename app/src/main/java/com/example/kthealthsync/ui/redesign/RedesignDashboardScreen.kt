@@ -3,8 +3,14 @@ package com.example.kthealthsync.ui.redesign
 import android.app.DatePickerDialog
 import android.content.DialogInterface
 import android.content.Intent
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -16,6 +22,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -50,16 +58,25 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -67,6 +84,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.kthealthsync.BuildConfig
@@ -89,12 +107,16 @@ import com.example.kthealthsync.ui.dashboard.MoveEntriesDialog
 import com.example.kthealthsync.ui.dashboard.RecursiveBreakdownItem
 import com.example.kthealthsync.ui.dashboard.ShareOptionsDialog
 import com.example.kthealthsync.ui.dashboard.rememberShimmerBrush
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.round
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,9 +130,10 @@ fun RedesignDashboardScreen(
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val clipboardManager = LocalClipboardManager.current
+    val density = LocalDensity.current
+    val viewConfig = LocalViewConfiguration.current
 
     val selectedDate by viewModel.selectedDate.collectAsState()
     val withMeals by viewModel.withMeals.collectAsState()
@@ -124,7 +147,6 @@ fun RedesignDashboardScreen(
     val dateDisplay = dateLabel(selectedDate, today, strings, compact = true)
     val dateStr = selectedDate.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
 
-    val snackbarHostState = remember { SnackbarHostState() }
     var activePopupKey by remember { mutableStateOf<String?>(null) }
     var showShareDialog by remember { mutableStateOf(false) }
 
@@ -138,16 +160,106 @@ fun RedesignDashboardScreen(
     var showEditSheet by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<Pair<Foodstuff, String>?>(null) }
 
-    val dateSensitiveInteraction = showMoveDialog || showDeleteDialog || showCloneDialog ||
+    // Deferred deletion queue for Telegram-style Undo banner (strictly scoped to LocalDate)
+    var pendingDeletes by remember { mutableStateOf<List<PendingDeletion>>(emptyList()) }
+    var undoSessionKey by remember { mutableIntStateOf(0) }
+    val latestPendingDeletes by rememberUpdatedState(pendingDeletes)
+
+    fun flushPendingDeletes(onlyOtherThanDate: LocalDate? = null) {
+        val current = latestPendingDeletes
+        if (current.isEmpty()) return
+        val (toFlush, toKeep) = if (onlyOtherThanDate == null) {
+            current to emptyList()
+        } else {
+            current.partition { it.date != onlyOtherThanDate }
+        }
+        if (toFlush.isEmpty()) return
+        pendingDeletes = toKeep
+        toFlush.groupBy { it.date }.forEach { (entryDate, group) ->
+            val realIds = filterRealEntryIds(group.map { it.entryId })
+            if (realIds.isNotEmpty()) {
+                viewModel.deleteEntries(realIds, targetDate = entryDate) { success ->
+                    if (!success) {
+                        Toast.makeText(context, strings.deleteError, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
+    fun enqueuePendingDelete(food: Foodstuff, entryDate: LocalDate, mealId: String, mealName: String) {
+        val entryId = food.id ?: return
+        if (isOptimisticTempId(entryId)) return
+        if (pendingDeletes.any { it.entryId == entryId && it.date == entryDate }) return
+        val title = food.title ?: food.name ?: food.nazev ?: strings.unnamedFood
+        val kcal = round(NutrientParser.parseNutrient(food.energy)).toLong()
+        pendingDeletes = pendingDeletes + PendingDeletion(
+            entryId = entryId,
+            date = entryDate,
+            food = food,
+            mealId = mealId,
+            mealName = mealName,
+            title = title,
+            kcal = kcal
+        )
+        undoSessionKey++
+    }
+
+    val latestFlushPendingDeletes by rememberUpdatedState { flushPendingDeletes() }
+
+    // Whenever selectedDate changes (from swipe, picker, week strip, or midnight rollover),
+    // immediately commit any pending deletions belonging to another date and reset ephemeral selections.
+    LaunchedEffect(selectedDate) {
+        flushPendingDeletes(onlyOtherThanDate = selectedDate)
+        selectedEntryIds = emptySet()
+        activePopupKey = null
+        singleMoveTargetId = null
+        singleDeleteTargetId = null
+        singleCloneTargetFood = null
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            latestPendingDeletes.groupBy { it.date }.forEach { (entryDate, group) ->
+                val realIds = filterRealEntryIds(group.map { it.entryId })
+                if (realIds.isNotEmpty()) {
+                    viewModel.deleteEntries(realIds, targetDate = entryDate)
+                }
+            }
+        }
+    }
+
+    val daySwipeBlocked = showMoveDialog || showDeleteDialog || showCloneDialog ||
         showEditSheet || selectedEntryIds.isNotEmpty()
+    val dateSensitiveInteraction = daySwipeBlocked || pendingDeletes.isNotEmpty()
     DisposableEffect(dateSensitiveInteraction) {
         val release = if (dateSensitiveInteraction) viewModel.holdDate() else null
         onDispose { release?.invoke() }
     }
 
-    val allValidFoods = remember(uiState) {
-        (uiState as? DashboardUiState.Success)?.diaryResponse?.data?.times
-            ?.flatMap { it.foodstuff ?: emptyList() } ?: emptyList()
+    // Strictly gate displayed diary & summary to selectedDate so data from another day can NEVER render or be swiped under a new date.
+    val currentDaySuccessState = (uiState as? DashboardUiState.Success)?.takeIf { it.date == selectedDate }
+    val pendingForSelectedDate = remember(pendingDeletes, selectedDate) {
+        pendingDeletesForDate(pendingDeletes, selectedDate)
+    }
+    val pendingIdsForSelectedDate = remember(pendingForSelectedDate) {
+        pendingForSelectedDate.map { it.entryId }.toSet()
+    }
+    val pendingFoodsForSelectedDate = remember(pendingForSelectedDate) {
+        pendingForSelectedDate.map { it.food }
+    }
+
+    val effectiveDiaryResponse = remember(currentDaySuccessState?.diaryResponse, pendingIdsForSelectedDate) {
+        filterPendingFoodsFromDiary(currentDaySuccessState?.diaryResponse, pendingIdsForSelectedDate)
+    }
+    val effectiveSummary = remember(currentDaySuccessState?.summary, pendingFoodsForSelectedDate) {
+        currentDaySuccessState?.summary?.let { subtractPendingFoodsFromSummary(it, pendingFoodsForSelectedDate) }
+    }
+
+    val allValidFoods = remember(effectiveDiaryResponse) {
+        effectiveDiaryResponse?.data?.times
+            ?.flatMap { it.foodstuff ?: emptyList() }
+            ?.filterNot { isOptimisticTempId(it.id) } ?: emptyList()
     }
     val allValidIds = remember(allValidFoods) {
         allValidFoods.mapNotNull { it.id }.toSet()
@@ -156,8 +268,8 @@ fun RedesignDashboardScreen(
         selectedEntryIds = selectedEntryIds.intersect(allValidIds)
     }
 
-    val activePopupData = remember(activePopupKey, uiState, strings) {
-        val summary = (uiState as? DashboardUiState.Success)?.summary
+    val activePopupData = remember(activePopupKey, effectiveSummary, strings) {
+        val summary = effectiveSummary
         if (activePopupKey == null || summary == null) null
         else when (activePopupKey) {
             "energy" -> Triple("${strings.energy} (${strings.kcalUnit})", summary.kcalBreakdown, strings.kcalUnit)
@@ -184,22 +296,15 @@ fun RedesignDashboardScreen(
         }
     }
 
+    // Horizontal day-swipe state (restored from classic dashboard with strict angle lock)
+    var daySwipeDragPx by remember { mutableFloatStateOf(0f) }
+    val daySwipeThresholdPx = with(density) { 72.dp.toPx() }
+    val latestSelectedDate by rememberUpdatedState(selectedDate)
+    val latestToday by rememberUpdatedState(today)
+    val latestDaySwipeBlocked by rememberUpdatedState(daySwipeBlocked)
+
     Scaffold(
         containerColor = RedesignColors.Canvas,
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.padding(bottom = 78.dp)
-            ) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    containerColor = RedesignColors.Elevated,
-                    contentColor = RedesignColors.TextPrimary,
-                    actionColor = RedesignColors.Mint,
-                    shape = RoundedCornerShape(14.dp)
-                )
-            }
-        },
         topBar = {
             Row(
                 modifier = Modifier
@@ -218,6 +323,7 @@ fun RedesignDashboardScreen(
                             val dialog = DatePickerDialog(
                                 context,
                                 { _, year, month, dayOfMonth ->
+                                    flushPendingDeletes()
                                     viewModel.selectDate(LocalDate.of(year, month + 1, dayOfMonth))
                                 },
                                 selectedDate.year,
@@ -226,6 +332,7 @@ fun RedesignDashboardScreen(
                             )
                             dialog.datePicker.maxDate = System.currentTimeMillis()
                             dialog.setButton(DialogInterface.BUTTON_NEUTRAL, strings.dateToday) { _, _ ->
+                                flushPendingDeletes()
                                 viewModel.selectToday()
                             }
                             dialog.show()
@@ -257,7 +364,10 @@ fun RedesignDashboardScreen(
 
                     if (!isToday) {
                         Surface(
-                            onClick = { viewModel.selectToday() },
+                            onClick = {
+                                flushPendingDeletes()
+                                viewModel.selectToday()
+                            },
                             shape = RoundedCornerShape(10.dp),
                             color = RedesignColors.MintBg,
                             border = BorderStroke(1.dp, RedesignColors.MintBorder)
@@ -284,7 +394,7 @@ fun RedesignDashboardScreen(
                             .background(RedesignColors.Card)
                             .border(1.dp, RedesignColors.Border, RoundedCornerShape(10.dp))
                             .clickable {
-                                if (uiState is DashboardUiState.Success) showShareDialog = true
+                                if (currentDaySuccessState != null) showShareDialog = true
                                 else Toast.makeText(context, strings.noDiaryEntries, Toast.LENGTH_SHORT).show()
                             },
                         contentAlignment = Alignment.Center
@@ -303,7 +413,10 @@ fun RedesignDashboardScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(RedesignColors.Card)
                                 .border(1.dp, RedesignColors.Border, RoundedCornerShape(10.dp))
-                                .clickable(onClick = onDebugClick),
+                                .clickable {
+                                    flushPendingDeletes()
+                                    onDebugClick()
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -320,7 +433,10 @@ fun RedesignDashboardScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .background(RedesignColors.Card)
                             .border(1.dp, RedesignColors.Border, RoundedCornerShape(10.dp))
-                            .clickable(onClick = onSettingsClick),
+                            .clickable {
+                                flushPendingDeletes()
+                                onSettingsClick()
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -342,7 +458,10 @@ fun RedesignDashboardScreen(
         ) {
             PullToRefreshBox(
                 isRefreshing = isRefreshing,
-                onRefresh = { viewModel.refresh(silent = true) },
+                onRefresh = {
+                    flushPendingDeletes()
+                    viewModel.refresh(silent = true)
+                },
                 state = pullToRefreshState,
                 indicator = {
                     PullToRefreshDefaults.Indicator(
@@ -353,7 +472,76 @@ fun RedesignDashboardScreen(
                         color = RedesignColors.Mint
                     )
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(viewConfig.touchSlop, daySwipeThresholdPx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (latestDaySwipeBlocked) return@awaitEachGesture
+                            val pointerId = down.id
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var axis = SwipeLockAxis.UNDECIDED
+                            var wasArmed = false
+
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                    if (!change.pressed) {
+                                        if (axis == SwipeLockAxis.HORIZONTAL) {
+                                            val canGoForward = latestSelectedDate.isBefore(latestToday)
+                                            if (totalDx >= daySwipeThresholdPx) {
+                                                latestFlushPendingDeletes()
+                                                viewModel.prevDay()
+                                            } else if (totalDx <= -daySwipeThresholdPx && canGoForward) {
+                                                latestFlushPendingDeletes()
+                                                viewModel.nextDay()
+                                            }
+                                        }
+                                        break
+                                    }
+
+                                    // If a child (food row swipe or vertical scroll) already consumed this event, yield immediately.
+                                    if (change.isConsumed && axis != SwipeLockAxis.HORIZONTAL) {
+                                        break
+                                    }
+
+                                    val delta = change.positionChange()
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+
+                                    if (axis == SwipeLockAxis.UNDECIDED) {
+                                        axis = classifySwipeAxis(
+                                            totalDx = totalDx,
+                                            totalDy = totalDy,
+                                            touchSlop = viewConfig.touchSlop,
+                                            horizontalSlopMultiplier = 2.0f,
+                                            horizontalDominanceRatio = 2.2f
+                                        )
+                                        if (axis == SwipeLockAxis.VERTICAL) {
+                                            break
+                                        }
+                                    }
+
+                                    if (axis == SwipeLockAxis.HORIZONTAL) {
+                                        change.consume()
+                                        val canGoForward = latestSelectedDate.isBefore(latestToday)
+                                        val effectiveDx = if (totalDx < 0f && !canGoForward) totalDx * 0.14f else totalDx
+                                        daySwipeDragPx = effectiveDx
+                                        val isArmed = totalDx >= daySwipeThresholdPx ||
+                                            (totalDx <= -daySwipeThresholdPx && canGoForward)
+                                        if (isArmed != wasArmed) {
+                                            wasArmed = isArmed
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                }
+                            } finally {
+                                daySwipeDragPx = 0f
+                            }
+                        }
+                    }
             ) {
                 Column(
                     modifier = Modifier
@@ -367,9 +555,16 @@ fun RedesignDashboardScreen(
                         selectedDate = selectedDate,
                         today = today,
                         locale = displayLocale,
-                        onSelectDate = { viewModel.selectDate(it) },
-                        onPrevWeek = { viewModel.selectDate(selectedDate.minusDays(7)) },
+                        onSelectDate = {
+                            flushPendingDeletes()
+                            viewModel.selectDate(it)
+                        },
+                        onPrevWeek = {
+                            flushPendingDeletes()
+                            viewModel.selectDate(selectedDate.minusDays(7))
+                        },
                         onNextWeek = {
+                            flushPendingDeletes()
                             val next = selectedDate.plusDays(7)
                             viewModel.selectDate(if (next.isAfter(today)) today else next)
                         }
@@ -414,196 +609,268 @@ fun RedesignDashboardScreen(
                         }
 
                         is DashboardUiState.Success -> {
-                            val summary = state.summary
+                            if (state.date != selectedDate) {
+                                // Never render stale data from a previous day while the newly selected day is loading
+                                DashboardSkeleton(rememberShimmerBrush())
+                            } else {
+                                val summary = effectiveSummary ?: state.summary
 
-                            // 2. Compact Horizontal Hero Card (Energy + 3 Macros)
-                            HeroEnergyMacroCard(
-                                summary = summary,
-                                goals = nutrientGoals,
-                                onOpenPopup = { key -> activePopupKey = key }
-                            )
+                                // 2. Compact Horizontal Hero Card (Energy + 3 Macros)
+                                HeroEnergyMacroCard(
+                                    summary = summary,
+                                    goals = nutrientGoals,
+                                    onOpenPopup = { key -> activePopupKey = key }
+                                )
 
-                            // 3. ALL 8 Micronutrients & Supplements (2x4 Telemetry Grid, ALWAYS visible)
-                            MicronutrientTelemetryGrid(
-                                summary = summary,
-                                goals = nutrientGoals,
-                                onOpenPopup = { key -> activePopupKey = key }
-                            )
+                                // 3. ALL 8 Micronutrients & Supplements (2x4 Telemetry Grid, ALWAYS visible)
+                                MicronutrientTelemetryGrid(
+                                    summary = summary,
+                                    goals = nutrientGoals,
+                                    onOpenPopup = { key -> activePopupKey = key }
+                                )
 
-                            // 4. Expanded Meals directly on Dashboard (no outer DailyDiarySpoiler)
-                            RedesignMealsSection(
-                                diaryResponse = state.diaryResponse,
-                                dateStr = dateStr,
-                                isToday = isToday,
-                                selectedEntryIds = selectedEntryIds,
-                                onToggleSelect = { id ->
-                                    selectedEntryIds = if (id in selectedEntryIds) selectedEntryIds - id else selectedEntryIds + id
-                                },
-                                onLongPressSelect = { id ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    selectedEntryIds = selectedEntryIds + id
-                                },
-                                onAddFoodToMeal = { mealId -> onAddFoodClick(mealId) },
-                                onEditFood = { food, mealId ->
-                                    editTarget = food to mealId
-                                    showEditSheet = true
-                                },
-                                onSwipeClone = { food, mealId ->
-                                    editTarget = null
-                                    singleCloneTargetFood = food
-                                    showCloneDialog = true
-                                },
-                                onSwipeDelete = { food, mealId ->
-                                    val entryId = food.id ?: return@RedesignMealsSection
-                                    val foodTitle = food.title ?: food.name ?: food.nazev ?: strings.unnamedFood
-                                    viewModel.deleteEntries(setOf(entryId)) { success ->
-                                        if (success) {
-                                            coroutineScope.launch {
-                                                snackbarHostState.currentSnackbarData?.dismiss()
-                                                val res = snackbarHostState.showSnackbar(
-                                                    message = String.format(strings.entryDeletedUndo, foodTitle),
-                                                    actionLabel = strings.undoAction,
-                                                    duration = SnackbarDuration.Short
-                                                )
-                                                if (res == SnackbarResult.ActionPerformed) {
-                                                    viewModel.cloneEntries(listOf(food), mealId, null) { restored ->
-                                                        if (!restored) {
-                                                            Toast.makeText(context, strings.saveError, Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            Toast.makeText(context, strings.deleteError, Toast.LENGTH_SHORT).show()
-                                        }
+                                // 4. Expanded Meals directly on Dashboard (no outer DailyDiarySpoiler)
+                                RedesignMealsSection(
+                                    diaryResponse = effectiveDiaryResponse ?: state.diaryResponse,
+                                    dateStr = dateStr,
+                                    isToday = isToday,
+                                    selectedEntryIds = selectedEntryIds,
+                                    onToggleSelect = { id ->
+                                        selectedEntryIds = if (id in selectedEntryIds) selectedEntryIds - id else selectedEntryIds + id
+                                    },
+                                    onLongPressSelect = { id ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        selectedEntryIds = selectedEntryIds + id
+                                    },
+                                    onAddFoodToMeal = { mealId ->
+                                        flushPendingDeletes()
+                                        onAddFoodClick(mealId)
+                                    },
+                                    onEditFood = { food, mealId ->
+                                        editTarget = food to mealId
+                                        showEditSheet = true
+                                    },
+                                    onSwipeClone = { food, _ ->
+                                        editTarget = null
+                                        singleCloneTargetFood = food
+                                        showCloneDialog = true
+                                    },
+                                    onSwipeDelete = { food, mealId, mealName ->
+                                        enqueuePendingDelete(food, state.date, mealId, mealName)
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(92.dp))
+                    Spacer(modifier = Modifier.height(if (pendingForSelectedDate.isNotEmpty()) 164.dp else 92.dp))
                 }
             }
 
-            // Floating Thumb-Zone Quick-Log Dock (when not multi-selecting)
+            // Subtle floating day-switch indicator while swiping horizontally across dashboard
+            val showDaySwipeIndicator = abs(daySwipeDragPx) > 12f &&
+                (daySwipeDragPx > 0f || selectedDate.isBefore(today))
             AnimatedVisibility(
-                visible = selectedEntryIds.isEmpty(),
-                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                visible = showDaySwipeIndicator,
+                enter = fadeIn(tween(110)),
+                exit = fadeOut(tween(140)),
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .align(Alignment.TopCenter)
+                    .padding(top = 54.dp)
             ) {
-                QuickLogDock(
-                    onSearchClick = { onAddFoodClick(null) },
-                    onAiClick = { onAiDraftClick(null) },
-                    onScanClick = { onScanBarcodeClick(null) }
-                )
-            }
-
-            // Floating Multi-Select Action Bar (replaces Quick-Log Dock when items are selected)
-            AnimatedVisibility(
-                visible = selectedEntryIds.isNotEmpty(),
-                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
+                val goingPrev = daySwipeDragPx > 0f
+                val targetDate = if (goingPrev) selectedDate.minusDays(1) else selectedDate.plusDays(1)
+                val targetLabel = dateLabel(targetDate, today, strings, compact = true)
+                val isArmed = abs(daySwipeDragPx) >= daySwipeThresholdPx
+                val pillOffsetX = (daySwipeDragPx * 0.16f).coerceIn(-32f, 32f)
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = RedesignColors.Elevated,
-                    border = BorderStroke(1.dp, RedesignColors.BorderStrong),
-                    shadowElevation = 16.dp
+                    shape = CircleShape,
+                    color = Color(0xFF232D3D).copy(alpha = 0.96f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isArmed) RedesignColors.Mint.copy(alpha = 0.7f) else Color(0x3DFFFFFF)
+                    ),
+                    shadowElevation = 14.dp,
+                    modifier = Modifier.offset { IntOffset(pillOffsetX.roundToInt(), 0) }
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = String.format(strings.selectedCount, selectedEntryIds.size),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = RedesignColors.TextPrimary
-                            )
-                            Text(
-                                text = if (selectedEntryIds.size == allValidIds.size) strings.deselectAll else String.format(strings.selectAll, allValidIds.size),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = RedesignColors.Mint,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        selectedEntryIds = if (selectedEntryIds.size == allValidIds.size) emptySet() else allValidIds
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                        if (goingPrev) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = null,
+                                tint = if (isArmed) RedesignColors.Mint else RedesignColors.TextSecondary,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
+                        Text(
+                            text = targetLabel,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isArmed) RedesignColors.Mint else RedesignColors.TextPrimary
+                        )
+                        if (!goingPrev) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = if (isArmed) RedesignColors.Mint else RedesignColors.TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(RedesignColors.Protein.copy(alpha = 0.2f))
-                                    .clickable {
-                                        singleMoveTargetId = null
-                                        showMoveDialog = true
-                                    },
-                                contentAlignment = Alignment.Center
+            // Bottom floating stack: Telegram-style Undo Banner cleanly ABOVE QuickLogDock / Multi-Select Bar
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AnimatedVisibility(
+                    visible = pendingForSelectedDate.isNotEmpty(),
+                    enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
+                    exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut()
+                ) {
+                    TelegramUndoBanner(
+                        pendingDeletes = pendingForSelectedDate,
+                        sessionKey = undoSessionKey,
+                        onUndo = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            pendingDeletes = pendingDeletes.filterNot { it.date == selectedDate }
+                        },
+                        onTimeout = {
+                            flushPendingDeletes()
+                        }
+                    )
+                }
+
+                // Floating Thumb-Zone Quick-Log Dock (when not multi-selecting)
+                AnimatedVisibility(
+                    visible = selectedEntryIds.isEmpty(),
+                    enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                    exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+                ) {
+                    QuickLogDock(
+                        onSearchClick = {
+                            flushPendingDeletes()
+                            onAddFoodClick(null)
+                        },
+                        onAiClick = {
+                            flushPendingDeletes()
+                            onAiDraftClick(null)
+                        },
+                        onScanClick = {
+                            flushPendingDeletes()
+                            onScanBarcodeClick(null)
+                        }
+                    )
+                }
+
+                // Floating Multi-Select Action Bar (replaces Quick-Log Dock when items are selected)
+                AnimatedVisibility(
+                    visible = selectedEntryIds.isNotEmpty(),
+                    enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                    exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = RedesignColors.Elevated,
+                        border = BorderStroke(1.dp, RedesignColors.BorderStrong),
+                        shadowElevation = 16.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = strings.moveAction,
-                                    tint = RedesignColors.Protein,
-                                    modifier = Modifier.size(18.dp)
+                                Text(
+                                    text = String.format(strings.selectedCount, selectedEntryIds.size),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = RedesignColors.TextPrimary
+                                )
+                                Text(
+                                    text = if (selectedEntryIds.size == allValidIds.size) strings.deselectAll else String.format(strings.selectAll, allValidIds.size),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = RedesignColors.Mint,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            selectedEntryIds = if (selectedEntryIds.size == allValidIds.size) emptySet() else allValidIds
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
                                 )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(RedesignColors.SuccessBg)
-                                    .clickable {
-                                        singleCloneTargetFood = null
-                                        showCloneDialog = true
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.ContentCopy,
-                                    contentDescription = strings.cloneAction,
-                                    tint = RedesignColors.Success,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(RedesignColors.DangerBg)
-                                    .clickable {
-                                        singleDeleteTargetId = null
-                                        showDeleteDialog = true
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = strings.deleteAction,
-                                    tint = RedesignColors.Danger,
-                                    modifier = Modifier.size(18.dp)
-                                )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(RedesignColors.Protein.copy(alpha = 0.2f))
+                                        .clickable {
+                                            singleMoveTargetId = null
+                                            showMoveDialog = true
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = strings.moveAction,
+                                        tint = RedesignColors.Protein,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(RedesignColors.SuccessBg)
+                                        .clickable {
+                                            singleCloneTargetFood = null
+                                            showCloneDialog = true
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = strings.cloneAction,
+                                        tint = RedesignColors.Success,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(RedesignColors.DangerBg)
+                                        .clickable {
+                                            singleDeleteTargetId = null
+                                            showDeleteDialog = true
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = strings.deleteAction,
+                                        tint = RedesignColors.Danger,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -678,9 +945,9 @@ fun RedesignDashboardScreen(
                     val shareText = DailyShareFormatter.formatDailyShareText(
                         type = format,
                         dateStr = state.date.format(DateTimeFormatter.ISO_LOCAL_DATE),
-                        summary = state.summary,
+                        summary = effectiveSummary ?: state.summary,
                         goals = nutrientGoals,
-                        diaryResponse = state.diaryResponse
+                        diaryResponse = effectiveDiaryResponse ?: state.diaryResponse
                     )
                     if (copyOnly) {
                         clipboardManager.setText(AnnotatedString(shareText))
@@ -732,7 +999,7 @@ fun RedesignDashboardScreen(
             ?: allValidFoods.filter { selectedEntryIds.contains(it.id) }
         if (targetFoods.size == 1) {
             val food = targetFoods.first()
-            val allTimes = (uiState as? DashboardUiState.Success)?.diaryResponse?.data?.times.orEmpty()
+            val allTimes = effectiveDiaryResponse?.data?.times.orEmpty()
             val currentMealId = allTimes.find { time ->
                 !food.id.isNullOrBlank() && time.foodstuff?.any { it.id == food.id } == true
             }?.id ?: "1"
@@ -797,16 +1064,14 @@ fun RedesignDashboardScreen(
                     editTarget = null
                 },
                 onDelete = {
-                    val entryId = food.id
-                    if (!entryId.isNullOrBlank()) {
-                        viewModel.deleteEntries(setOf(entryId)) { success ->
-                            Toast.makeText(
-                                context,
-                                if (success) strings.deleteSuccess else strings.deleteError,
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
+                    val matchedMeal = effectiveDiaryResponse?.data?.times?.firstOrNull { it.id == mealTimeId }
+                    val mealName = if (matchedMeal != null) {
+                        MealTimeUtils.getMealTimeDisplayName(matchedMeal, strings)
+                    } else {
+                        MealTimeUtils.getStandardMealOptions(strings)
+                            .firstOrNull { it.first == mealTimeId }?.second ?: strings.meal
                     }
+                    enqueuePendingDelete(food, selectedDate, mealTimeId, mealName)
                     showEditSheet = false
                     editTarget = null
                 }
@@ -841,7 +1106,7 @@ fun RedesignDashboardScreen(
                 confirmButton = {
                     Button(
                         onClick = {
-                            viewModel.deleteEntries(targetIds) { success ->
+                            viewModel.deleteEntries(targetIds, targetDate = selectedDate) { success ->
                                 Toast.makeText(
                                     context,
                                     if (success) strings.deleteSuccess else strings.deleteError,
@@ -1446,7 +1711,7 @@ private fun RedesignMealsSection(
     onAddFoodToMeal: (String) -> Unit,
     onEditFood: (Foodstuff, String) -> Unit,
     onSwipeClone: (Foodstuff, String) -> Unit,
-    onSwipeDelete: (Foodstuff, String) -> Unit
+    onSwipeDelete: (Foodstuff, String, String) -> Unit
 ) {
     val strings = LocalAppStrings.current
     val standardOptions = remember(strings) { MealTimeUtils.getStandardMealOptions(strings) }
@@ -1484,149 +1749,162 @@ private fun RedesignMealsSection(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         visibleMeals.forEach { meal ->
             val mealId = meal.id ?: "1"
-            val foods = meal.foodstuff.orEmpty()
-            val isActiveNow = isToday && mealId == activeMealId
-            val isExpanded = mealId !in collapsedMealIds
-            val mealKcal = remember(foods) {
-                round(foods.sumOf { NutrientParser.parseNutrient(it.energy) }).toLong()
-            }
-            val displayName = remember(meal, strings) {
-                MealTimeUtils.getMealTimeDisplayName(meal, strings)
-            }
+            key(dateStr, mealId) {
+                val foods = meal.foodstuff.orEmpty()
+                val isActiveNow = isToday && mealId == activeMealId
+                val isExpanded = mealId !in collapsedMealIds
+                val mealKcal = remember(foods) {
+                    round(foods.sumOf { NutrientParser.parseNutrient(it.energy) }).toLong()
+                }
+                val displayName = remember(meal, strings) {
+                    MealTimeUtils.getMealTimeDisplayName(meal, strings)
+                }
 
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = RedesignColors.Card,
-                border = BorderStroke(
-                    1.dp,
-                    if (isActiveNow) RedesignColors.MintBorder else RedesignColors.Border
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Meal Header (consistent 2-line height & non-bloated 32dp + action)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                collapsedMealIds = if (isExpanded) collapsedMealIds + mealId else collapsedMealIds - mealId
-                            }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = RedesignColors.Card,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isActiveNow) RedesignColors.MintBorder else RedesignColors.Border
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Meal Header (consistent 2-line height & non-bloated 32dp + action)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    collapsedMealIds = if (isExpanded) collapsedMealIds + mealId else collapsedMealIds - mealId
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Text(
-                                    text = displayName,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = RedesignColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (isActiveNow) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = RedesignColors.MintBg
-                                    ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = displayName,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = RedesignColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isActiveNow) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = RedesignColors.MintBg
+                                        ) {
+                                            Text(
+                                                text = strings.activeMealBadge,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = RedesignColors.Mint,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    if (foods.isNotEmpty()) {
                                         Text(
-                                            text = strings.activeMealBadge,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = RedesignColors.Mint,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            text = "${foods.size}",
+                                            fontSize = 11.5.sp,
+                                            color = RedesignColors.TextMuted
                                         )
                                     }
                                 }
-                                if (foods.isNotEmpty()) {
-                                    Text(
-                                        text = "${foods.size}",
-                                        fontSize = 11.5.sp,
-                                        color = RedesignColors.TextMuted
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "$mealKcal ${strings.kcalUnit}",
-                                fontSize = 12.sp,
-                                fontWeight = if (foods.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (foods.isNotEmpty()) RedesignColors.Mint else RedesignColors.TextMuted,
-                                style = TextStyle(fontFeatureSettings = "tnum")
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(RedesignColors.MintBg)
-                                .clickable { onAddFoodToMeal(mealId) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Default.Add,
-                                contentDescription = strings.add,
-                                tint = RedesignColors.Mint,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(10.dp))
-
-                        Icon(
-                            imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = RedesignColors.TextMuted,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    AnimatedVisibility(visible = isExpanded) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            HorizontalDivider(color = RedesignColors.Border, thickness = 0.5.dp)
-                            if (foods.isEmpty()) {
                                 Text(
-                                    text = strings.noEntriesInMeal,
+                                    text = "$mealKcal ${strings.kcalUnit}",
                                     fontSize = 12.sp,
-                                    color = RedesignColors.TextMuted,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                    fontWeight = if (foods.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (foods.isNotEmpty()) RedesignColors.Mint else RedesignColors.TextMuted,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
                                 )
-                            } else {
-                                foods.forEachIndexed { idx, food ->
-                                    val foodId = food.id ?: ""
-                                    val inMultiSelect = selectedEntryIds.isNotEmpty()
-                                    val isSelected = foodId.isNotBlank() && foodId in selectedEntryIds
+                            }
 
-                                    RedesignFoodEntryRow(
-                                        food = food,
-                                        inMultiSelect = inMultiSelect,
-                                        isSelected = isSelected,
-                                        onClick = {
-                                            if (inMultiSelect && foodId.isNotBlank()) {
-                                                onToggleSelect(foodId)
-                                            } else {
-                                                onEditFood(food, mealId)
-                                            }
-                                        },
-                                        onLongClick = {
-                                            if (foodId.isNotBlank()) onLongPressSelect(foodId)
-                                        },
-                                        onSwipeClone = { onSwipeClone(food, mealId) },
-                                        onSwipeDelete = { onSwipeDelete(food, mealId) }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(RedesignColors.MintBg)
+                                    .clickable { onAddFoodToMeal(mealId) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = strings.add,
+                                    tint = RedesignColors.Mint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = RedesignColors.TextMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        AnimatedVisibility(visible = isExpanded) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                HorizontalDivider(color = RedesignColors.Border, thickness = 0.5.dp)
+                                if (foods.isEmpty()) {
+                                    Text(
+                                        text = strings.noEntriesInMeal,
+                                        fontSize = 12.sp,
+                                        color = RedesignColors.TextMuted,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                     )
+                                } else {
+                                    foods.forEachIndexed { idx, food ->
+                                        val foodId = food.id ?: ""
+                                        val isSyncing = isOptimisticTempId(food.id)
+                                        val inMultiSelect = selectedEntryIds.isNotEmpty()
+                                        val isSelected = !isSyncing && foodId in selectedEntryIds
 
-                                    if (idx < foods.lastIndex) {
-                                        HorizontalDivider(
-                                            color = RedesignColors.Border,
-                                            thickness = 0.5.dp,
-                                            modifier = Modifier.padding(horizontal = 14.dp)
-                                        )
+                                        key(dateStr, mealId, foodId.ifBlank { "idx_$idx" }) {
+                                            RedesignFoodEntryRow(
+                                                food = food,
+                                                dateStr = dateStr,
+                                                mealId = mealId,
+                                                isSyncing = isSyncing,
+                                                inMultiSelect = inMultiSelect,
+                                                isSelected = isSelected,
+                                                onClick = {
+                                                    if (isSyncing) return@RedesignFoodEntryRow
+                                                    if (inMultiSelect) {
+                                                        onToggleSelect(foodId)
+                                                    } else {
+                                                        onEditFood(food, mealId)
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    if (!isSyncing) onLongPressSelect(foodId)
+                                                },
+                                                onSwipeClone = {
+                                                    if (!isSyncing) onSwipeClone(food, mealId)
+                                                },
+                                                onSwipeDelete = {
+                                                    if (!isSyncing) onSwipeDelete(food, mealId, displayName)
+                                                }
+                                            )
+                                        }
+
+                                        if (idx < foods.lastIndex) {
+                                            HorizontalDivider(
+                                                color = RedesignColors.Border,
+                                                thickness = 0.5.dp,
+                                                modifier = Modifier.padding(horizontal = 14.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1652,10 +1930,13 @@ private fun RedesignMealsSection(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RedesignFoodEntryRow(
     food: Foodstuff,
+    dateStr: String,
+    mealId: String,
+    isSyncing: Boolean,
     inMultiSelect: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
@@ -1664,77 +1945,232 @@ private fun RedesignFoodEntryRow(
     onSwipeDelete: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val viewConfig = LocalViewConfiguration.current
+    val coroutineScope = rememberCoroutineScope()
+
     val title = food.title ?: food.name ?: food.nazev ?: strings.unnamedFood
     val kcal = round(NutrientParser.parseNutrient(food.energy)).toLong()
     val protein = round(NutrientParser.parseNutrient(food.protein)).toLong()
     val carbs = round(NutrientParser.parseNutrient(food.carbohydrate)).toLong()
     val fat = round(NutrientParser.parseNutrient(food.fat)).toLong()
 
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { target ->
-            when (target) {
-                SwipeToDismissBoxValue.EndToStart -> {
-                    onSwipeDelete()
-                    false
-                }
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    onSwipeClone()
-                    false
-                }
-                SwipeToDismissBoxValue.Settled -> false
-            }
-        },
-        positionalThreshold = { it * 0.35f }
+    var rowWidthPx by remember { mutableFloatStateOf(0f) }
+    var visualOffsetPx by remember(dateStr, mealId, food.id) { mutableFloatStateOf(0f) }
+    var rawPullPx by remember(dateStr, mealId, food.id) { mutableFloatStateOf(0f) }
+    var snapJob by remember(dateStr, mealId, food.id) { mutableStateOf<Job?>(null) }
+
+    val minDeleteThresholdPx = with(density) { 136.dp.toPx() }
+    val minCloneThresholdPx = with(density) { 112.dp.toPx() }
+    val maxVisualPx = with(density) { 164.dp.toPx() }
+
+    val deleteThresholdPx = computeDeleteThresholdPx(rowWidthPx, minDeleteThresholdPx)
+    val cloneThresholdPx = computeCloneThresholdPx(rowWidthPx, minCloneThresholdPx)
+
+    val isSwipingDelete = visualOffsetPx < -0.5f
+    val isSwipingClone = visualOffsetPx > 0.5f
+    val deleteProgress = ((-rawPullPx) / deleteThresholdPx).coerceIn(0f, 1f)
+    val cloneProgress = (rawPullPx / cloneThresholdPx).coerceIn(0f, 1f)
+    val isDeleteArmed = isSwipingDelete && (-rawPullPx) >= deleteThresholdPx
+    val isCloneArmed = isSwipingClone && rawPullPx >= cloneThresholdPx
+
+    val deleteBadgeScale by animateFloatAsState(
+        targetValue = if (isDeleteArmed) 1.12f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
+        label = "deleteBadgeScale"
+    )
+    val cloneBadgeScale by animateFloatAsState(
+        targetValue = if (isCloneArmed) 1.12f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
+        label = "cloneBadgeScale"
     )
 
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = !inMultiSelect,
-        enableDismissFromEndToStart = !inMultiSelect,
-        backgroundContent = {
-            val direction = dismissState.dismissDirection
-            val bgColor = when (direction) {
-                SwipeToDismissBoxValue.StartToEnd -> RedesignColors.SuccessBg
-                SwipeToDismissBoxValue.EndToStart -> RedesignColors.DangerBg
-                else -> Color.Transparent
+    val latestOnSwipeDelete by rememberUpdatedState(onSwipeDelete)
+    val latestOnSwipeClone by rememberUpdatedState(onSwipeClone)
+    val latestDeleteThresholdPx by rememberUpdatedState(deleteThresholdPx)
+    val latestCloneThresholdPx by rememberUpdatedState(cloneThresholdPx)
+
+    fun animateBackToRest() {
+        snapJob?.cancel()
+        val startVisual = visualOffsetPx
+        rawPullPx = 0f
+        if (abs(startVisual) < 0.5f) {
+            visualOffsetPx = 0f
+            return
+        }
+        snapJob = coroutineScope.launch {
+            animate(
+                initialValue = startVisual,
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium)
+            ) { value, _ ->
+                visualOffsetPx = value
             }
-            val alignment = if (direction == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .onSizeChanged { rowWidthPx = it.width.toFloat() }
+            .pointerInput(dateStr, mealId, food.id, isSyncing, inMultiSelect, viewConfig.touchSlop) {
+                if (inMultiSelect || isSyncing) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointerId = down.id
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var axis = SwipeLockAxis.UNDECIDED
+                    var wasArmed = false
+                    var triggered = false
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (!change.pressed) {
+                                if (axis == SwipeLockAxis.HORIZONTAL) {
+                                    change.consume()
+                                    val armedDelete = (-totalDx) >= latestDeleteThresholdPx
+                                    val armedClone = totalDx >= latestCloneThresholdPx
+                                    if (armedDelete) {
+                                        triggered = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        rawPullPx = 0f
+                                        visualOffsetPx = 0f
+                                        latestOnSwipeDelete()
+                                    } else if (armedClone) {
+                                        triggered = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        animateBackToRest()
+                                        latestOnSwipeClone()
+                                    }
+                                }
+                                break
+                            }
+
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+
+                            if (axis == SwipeLockAxis.UNDECIDED) {
+                                axis = classifySwipeAxis(
+                                    totalDx = totalDx,
+                                    totalDy = totalDy,
+                                    touchSlop = viewConfig.touchSlop,
+                                    horizontalSlopMultiplier = 1.6f,
+                                    horizontalDominanceRatio = 2.2f
+                                )
+                                if (axis == SwipeLockAxis.VERTICAL) {
+                                    break
+                                }
+                                if (axis == SwipeLockAxis.HORIZONTAL) {
+                                    snapJob?.cancel()
+                                }
+                            }
+
+                            if (axis == SwipeLockAxis.HORIZONTAL) {
+                                change.consume()
+                                rawPullPx = totalDx
+                                val threshold = if (totalDx < 0f) latestDeleteThresholdPx else latestCloneThresholdPx
+                                visualOffsetPx = applyRubberBandResistance(
+                                    rawOffsetPx = totalDx,
+                                    thresholdPx = threshold,
+                                    maxVisualPx = maxVisualPx
+                                )
+                                val isArmedNow = if (totalDx < 0f) {
+                                    (-totalDx) >= latestDeleteThresholdPx
+                                } else {
+                                    totalDx >= latestCloneThresholdPx
+                                }
+                                if (isArmedNow != wasArmed) {
+                                    wasArmed = isArmedNow
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        }
+                    } finally {
+                        if (!triggered && (abs(visualOffsetPx) > 0.5f || abs(rawPullPx) > 0.5f)) {
+                            animateBackToRest()
+                        }
+                    }
+                }
+            }
+    ) {
+        // Telegram-style directional reveal with circular arming progress ring
+        if (isSwipingDelete || isSwipingClone) {
+            val activeBg = when {
+                isSwipingDelete -> RedesignColors.Danger.copy(
+                    alpha = if (isDeleteArmed) 0.24f else 0.05f + 0.12f * deleteProgress
+                )
+                else -> RedesignColors.Success.copy(
+                    alpha = if (isCloneArmed) 0.22f else 0.05f + 0.11f * cloneProgress
+                )
+            }
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(bgColor)
-                    .padding(horizontal = 18.dp),
-                contentAlignment = alignment
+                    .matchParentSize()
+                    .background(activeBg)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = if (isSwipingClone) Alignment.CenterStart else Alignment.CenterEnd
             ) {
-                when (direction) {
-                    SwipeToDismissBoxValue.StartToEnd -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = strings.cloneAction, tint = RedesignColors.Success, modifier = Modifier.size(18.dp))
-                            Text(strings.cloneAction, color = RedesignColors.Success, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                if (isSwipingClone) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SwipeActionBadge(
+                            progress = cloneProgress,
+                            isArmed = isCloneArmed,
+                            accentColor = RedesignColors.Success,
+                            icon = Icons.Default.ContentCopy,
+                            contentDescription = strings.cloneAction,
+                            modifier = Modifier.scale(cloneBadgeScale)
+                        )
+                        Text(
+                            text = strings.cloneAction,
+                            color = if (isCloneArmed) RedesignColors.TextPrimary else RedesignColors.Success,
+                            fontSize = 12.sp,
+                            fontWeight = if (isCloneArmed) FontWeight.Bold else FontWeight.SemiBold,
+                            modifier = Modifier.alpha((cloneProgress * 1.4f).coerceIn(0.35f, 1f))
+                        )
                     }
-                    SwipeToDismissBoxValue.EndToStart -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(strings.deleteAction, color = RedesignColors.Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Icon(Icons.Default.Delete, contentDescription = strings.deleteAction, tint = RedesignColors.Danger, modifier = Modifier.size(18.dp))
-                        }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = strings.deleteAction,
+                            color = if (isDeleteArmed) RedesignColors.TextPrimary else RedesignColors.Danger,
+                            fontSize = 12.sp,
+                            fontWeight = if (isDeleteArmed) FontWeight.Bold else FontWeight.SemiBold,
+                            modifier = Modifier.alpha((deleteProgress * 1.4f).coerceIn(0.35f, 1f))
+                        )
+                        SwipeActionBadge(
+                            progress = deleteProgress,
+                            isArmed = isDeleteArmed,
+                            accentColor = RedesignColors.Danger,
+                            icon = Icons.Default.Delete,
+                            contentDescription = strings.deleteAction,
+                            modifier = Modifier.scale(deleteBadgeScale)
+                        )
                     }
-                    else -> {}
                 }
             }
         }
-    ) {
+
+        // Foreground food row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .offset { IntOffset(visualOffsetPx.roundToInt(), 0) }
+                .alpha(if (isSyncing) 0.65f else 1f)
                 .background(if (isSelected) RedesignColors.MintBg else RedesignColors.Card)
                 .combinedClickable(
+                    enabled = !isSyncing,
                     onClick = onClick,
                     onLongClick = onLongClick
                 )
@@ -1789,6 +2225,16 @@ private fun RedesignFoodEntryRow(
 
             Spacer(modifier = Modifier.width(8.dp))
 
+            if (isSyncing) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(12.dp),
+                    strokeWidth = 1.5.dp,
+                    color = RedesignColors.Mint
+                )
+            }
+
             Text(
                 text = buildAnnotatedString {
                     withStyle(SpanStyle(color = RedesignColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)) {
@@ -1801,6 +2247,188 @@ private fun RedesignFoodEntryRow(
                 style = TextStyle(fontFeatureSettings = "tnum"),
                 maxLines = 1
             )
+        }
+    }
+}
+
+@Composable
+private fun SwipeActionBadge(
+    progress: Float,
+    isArmed: Boolean,
+    accentColor: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.size(34.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 2.2.dp.toPx()
+            if (isArmed) {
+                drawCircle(color = accentColor)
+            } else {
+                drawCircle(
+                    color = accentColor.copy(alpha = 0.22f),
+                    style = Stroke(width = strokePx)
+                )
+                val inset = strokePx / 2f
+                drawArc(
+                    color = accentColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f * progress.coerceIn(0f, 1f),
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - strokePx, size.height - strokePx),
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+            }
+        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (isArmed) Color.White else accentColor,
+            modifier = Modifier.size(17.dp)
+        )
+    }
+}
+
+@Composable
+private fun TelegramUndoBanner(
+    pendingDeletes: List<PendingDeletion>,
+    sessionKey: Int,
+    onUndo: () -> Unit,
+    onTimeout: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val latestOnTimeout by rememberUpdatedState(onTimeout)
+    val durationMs = 5000L
+    var remainingFraction by remember(sessionKey) { mutableFloatStateOf(1f) }
+
+    // Use real monotonic wall-clock time instead of Compose Animatable so Android's
+    // "Remove animations" / animator_duration_scale=0 (or 0.5x) NEVER collapses or
+    // shortens the 5-second Undo safety window.
+    LaunchedEffect(sessionKey) {
+        remainingFraction = 1f
+        val startMs = SystemClock.elapsedRealtime()
+        while (true) {
+            val elapsed = SystemClock.elapsedRealtime() - startMs
+            if (elapsed >= durationMs) {
+                remainingFraction = 0f
+                break
+            }
+            remainingFraction = ((durationMs - elapsed).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            delay(50L)
+        }
+        latestOnTimeout()
+    }
+
+    val secondsLeft = ceil(remainingFraction * (durationMs / 1000f)).toInt().coerceIn(1, 5)
+    val primaryText: String
+    val secondaryText: String
+    if (pendingDeletes.size == 1) {
+        val item = pendingDeletes.first()
+        primaryText = item.title
+        secondaryText = "${String.format(strings.deletedFromMealFormat, item.mealName)} · ${item.kcal} ${strings.kcalUnit}"
+    } else {
+        primaryText = String.format(strings.entriesDeletedUndoCount, pendingDeletes.size)
+        val distinctMeals = pendingDeletes.map { it.mealName }.distinct()
+        val namesJoined = pendingDeletes.joinToString(", ") { it.title }
+        secondaryText = if (distinctMeals.size == 1) {
+            "${String.format(strings.deletedFromMealFormat, distinctMeals.first())}: $namesJoined"
+        } else {
+            namesJoined
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF232D3D),
+        border = BorderStroke(1.dp, Color(0x42FFFFFF)),
+        shadowElevation = 20.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            // Telegram-style circular countdown timer with live numeric seconds
+            Box(
+                modifier = Modifier.size(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokePx = 2.4.dp.toPx()
+                    val inset = strokePx / 2f
+                    val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                    drawArc(
+                        color = Color(0x2EFFFFFF),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = Stroke(width = strokePx)
+                    )
+                    drawArc(
+                        color = RedesignColors.Mint,
+                        startAngle = -90f,
+                        sweepAngle = 360f * remainingFraction.coerceIn(0f, 1f),
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    )
+                }
+                Text(
+                    text = secondsLeft.toString(),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = RedesignColors.TextPrimary,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = primaryText,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = RedesignColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = secondaryText,
+                    fontSize = 12.sp,
+                    color = Color(0xFFB5C3D6),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+
+            Surface(
+                onClick = onUndo,
+                shape = RoundedCornerShape(10.dp),
+                color = RedesignColors.Mint.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, RedesignColors.Mint.copy(alpha = 0.45f))
+            ) {
+                Text(
+                    text = strings.undoAction,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = RedesignColors.Mint,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+            }
         }
     }
 }

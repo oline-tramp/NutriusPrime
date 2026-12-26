@@ -53,12 +53,12 @@ sealed interface DashboardUiState {
 class DashboardViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
 
     private val app = application as NutriusApplication
-    private val prefs = app.preferencesManager
-    private val repository = app.repository
-    private val healthConnectManager = app.healthConnectManager
+    private val prefs get() = app.preferencesManager
+    private val repository get() = app.repository
+    private val healthConnectManager get() = app.healthConnectManager
     private val dailyRequest = LatestRequest()
 
-    val calendarDay = app.calendar.day
+    val calendarDay get() = app.calendar.day
     private val dateState = DiaryDateState(app.calendar.refresh().date,
         savedState.get<String>("diaryFixedDate")?.let { DiaryDay.Fixed(LocalDate.parse(it)) } ?: DiaryDay.Today)
     private val _selectedDate = MutableStateFlow(dateState.displayedDate)
@@ -211,13 +211,20 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                 unit = unitStr
             )
 
-            val updatedTimes = currentState.diaryResponse.data.times.map { mealTime ->
+            val existingTimes = currentState.diaryResponse.data.times
+            val hasTargetMeal = existingTimes.any { it.id == targetMealId }
+            val mappedTimes = existingTimes.map { mealTime ->
                 if (mealTime.id == targetMealId) {
                     val existing = mealTime.foodstuff ?: emptyList()
                     mealTime.copy(foodstuff = existing + newFood)
                 } else {
                     mealTime
                 }
+            }
+            val updatedTimes = if (hasTargetMeal) {
+                mappedTimes
+            } else {
+                mappedTimes + MealTime(id = targetMealId, foodstuff = listOf(newFood))
             }
 
             val updatedDiary = currentState.diaryResponse.copy(
@@ -242,11 +249,22 @@ class DashboardViewModel(application: Application, private val savedState: Saved
         }
     }
 
-    fun deleteEntries(ids: Collection<String>, onComplete: ((Boolean) -> Unit)? = null) {
-        val targetIds = ids.toSet()
-        // Optimistic UI update: instantly update local numbers and food list without full page reload
+    fun deleteEntries(
+        ids: Collection<String>,
+        targetDate: LocalDate? = null,
+        onComplete: ((Boolean) -> Unit)? = null
+    ) {
+        val targetIds = ids.filterNot { it.isBlank() || it.startsWith("temp_") }.toSet()
+        if (targetIds.isEmpty()) {
+            onComplete?.invoke(false)
+            return
+        }
+        val effectiveDate = targetDate ?: _selectedDate.value
+        val dateStr = effectiveDate.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+
+        // Optimistic UI update: only mutate UI state if it matches the exact target date
         val currentState = _uiState.value
-        if (currentState is DashboardUiState.Success && currentState.date == _selectedDate.value && currentState.diaryResponse?.data?.times != null) {
+        if (currentState is DashboardUiState.Success && currentState.date == effectiveDate && currentState.diaryResponse?.data?.times != null) {
             val allTimes = currentState.diaryResponse.data.times
             val removedFoods = allTimes.flatMap { it.foodstuff ?: emptyList() }.filter { targetIds.contains(it.id) }
             val updatedTimes = allTimes.map { mealTime ->
@@ -261,11 +279,14 @@ class DashboardViewModel(application: Application, private val savedState: Saved
             updateNotificationIfToday(updatedSummary, currentState.date)
         }
 
-        val dateStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
         repository.invalidateDiaryCache(dateStr)
         viewModelScope.launch {
             val result = repository.deleteDiaryEntries(targetIds)
-            loadDailyData(silent = true)
+            // Invalidate again after server call in case an in-flight fetch repopulated pre-delete cache
+            repository.invalidateDiaryCache(dateStr)
+            if (_selectedDate.value == effectiveDate) {
+                loadDailyData(silent = true)
+            }
             onComplete?.invoke(result.isSuccess)
         }
     }
@@ -276,21 +297,25 @@ class DashboardViewModel(application: Application, private val savedState: Saved
         targetDate: String? = null,
         onComplete: ((Boolean) -> Unit)? = null
     ) {
-        val targetIds = ids.toSet()
+        val targetIds = ids.filterNot { it.isBlank() || it.startsWith("temp_") }.toSet()
+        if (targetIds.isEmpty()) {
+            onComplete?.invoke(false)
+            return
+        }
         Log.d("NutriusDrag", "moveEntries called: targetIds=$targetIds, targetTimeId=$targetTimeId, targetDate=$targetDate")
         DebugLogger.addActionLog("moveEntries: $targetIds to meal $targetTimeId, date=$targetDate")
 
-        val dateStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+        val sourceDate = _selectedDate.value
+        val dateStr = sourceDate.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
         repository.invalidateDiaryCache(dateStr)
         if (!targetDate.isNullOrBlank()) {
             repository.invalidateDiaryCache(targetDate)
         }
 
         val currentState = _uiState.value
-        val isDifferentDay = !targetDate.isNullOrBlank() &&
-                targetDate != _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+        val isDifferentDay = !targetDate.isNullOrBlank() && targetDate != dateStr
 
-        if (currentState is DashboardUiState.Success && currentState.date == _selectedDate.value && currentState.diaryResponse?.data?.times != null) {
+        if (currentState is DashboardUiState.Success && currentState.date == sourceDate && currentState.diaryResponse?.data?.times != null) {
             val allTimes = currentState.diaryResponse.data.times
             val movedFoods = allTimes.flatMap { it.foodstuff ?: emptyList() }.filter { targetIds.contains(it.id) }
             Log.d("NutriusDrag", "Found ${movedFoods.size} moved foods for optimistic update")
@@ -332,7 +357,14 @@ class DashboardViewModel(application: Application, private val savedState: Saved
             try {
                 val result = repository.moveDiaryEntries(targetIds, targetTimeId, targetDate)
                 Log.d("NutriusDrag", "repository.moveDiaryEntries result: isSuccess=${result.isSuccess}")
-                loadDailyData(silent = true)
+                repository.invalidateDiaryCache(dateStr)
+                if (!targetDate.isNullOrBlank()) {
+                    repository.invalidateDiaryCache(targetDate)
+                }
+                val currentSelectedStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+                if (currentSelectedStr == dateStr || currentSelectedStr == targetDate) {
+                    loadDailyData(silent = true)
+                }
                 onComplete?.invoke(result.isSuccess)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -363,8 +395,15 @@ class DashboardViewModel(application: Application, private val savedState: Saved
         viewModelScope.launch {
             try {
                 val addResp = repository.addFoodstuff(request)
+                repository.invalidateDiaryCache(dateStr)
+                if (request.date.isNotBlank() && request.date != dateStr) {
+                    repository.invalidateDiaryCache(request.date)
+                }
                 if (addResp.code == 0 || addResp.code == null) {
-                    loadDailyData(silent = true)
+                    val currentSelectedStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+                    if (currentSelectedStr == dateStr || currentSelectedStr == request.date) {
+                        loadDailyData(silent = true)
+                    }
                     onComplete?.invoke(true)
                 } else {
                     DebugLogger.addActionLog("addFoodEntry failed to add: ${addResp.message}")
@@ -474,6 +513,12 @@ class DashboardViewModel(application: Application, private val savedState: Saved
         updatedFood: Foodstuff? = null,
         onComplete: (DiaryEditResult) -> Unit
     ) {
+        val sourceDateStr = currentDate?.takeIf { it.isNotBlank() }
+            ?: _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+        repository.invalidateDiaryCache(sourceDateStr)
+        if (request.date.isNotBlank() && request.date != sourceDateStr) {
+            repository.invalidateDiaryCache(request.date)
+        }
         if (updatedFood != null) {
             applyOptimisticFoodEdit(
                 oldEntryId = oldEntryId,
@@ -491,8 +536,15 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                 DebugLogger.addActionLog("editFoodEntry error: ${e.message}")
                 DiaryEditResult.ADD_FAILED
             }
-            // Refresh after partial success too, to show the actual server state.
-            loadDailyData(silent = true)
+            repository.invalidateDiaryCache(sourceDateStr)
+            if (request.date.isNotBlank() && request.date != sourceDateStr) {
+                repository.invalidateDiaryCache(request.date)
+            }
+            val currentSelectedStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+            if (currentSelectedStr == sourceDateStr || currentSelectedStr == request.date) {
+                // Refresh after partial success too, to show the actual server state.
+                loadDailyData(silent = true)
+            }
             onComplete(result)
         }
     }
@@ -513,8 +565,15 @@ class DashboardViewModel(application: Application, private val savedState: Saved
         viewModelScope.launch {
             try {
                 val resp = repository.addPersonalMeal(request)
+                repository.invalidateDiaryCache(currentDateStr)
+                if (!reqDate.isNullOrBlank() && reqDate != currentDateStr) {
+                    repository.invalidateDiaryCache(reqDate)
+                }
                 if (resp.code == 0 || resp.code == null) {
-                    loadDailyData(silent = true)
+                    val currentSelectedStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+                    if (currentSelectedStr == currentDateStr || currentSelectedStr == reqDate) {
+                        loadDailyData(silent = true)
+                    }
                     onComplete?.invoke(true)
                 } else {
                     DebugLogger.addActionLog("addPersonalMeal failed: ${resp.message}")
@@ -536,6 +595,11 @@ class DashboardViewModel(application: Application, private val savedState: Saved
         updatedFood: Foodstuff? = null,
         onComplete: (DiaryEditResult) -> Unit
     ) {
+        val sourceDateStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+        repository.invalidateDiaryCache(sourceDateStr)
+        if (!targetDateStr.isNullOrBlank() && targetDateStr != sourceDateStr) {
+            repository.invalidateDiaryCache(targetDateStr)
+        }
         if (updatedFood != null && targetTimeId != null) {
             applyOptimisticFoodEdit(
                 oldEntryId = oldEntryId,
@@ -553,7 +617,14 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                 DebugLogger.addActionLog("editPersonalMealEntry error: ${e.message}")
                 DiaryEditResult.ADD_FAILED
             }
-            loadDailyData(silent = true)
+            repository.invalidateDiaryCache(sourceDateStr)
+            if (!targetDateStr.isNullOrBlank() && targetDateStr != sourceDateStr) {
+                repository.invalidateDiaryCache(targetDateStr)
+            }
+            val currentSelectedStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+            if (currentSelectedStr == sourceDateStr || currentSelectedStr == targetDateStr) {
+                loadDailyData(silent = true)
+            }
             onComplete(result)
         }
     }
@@ -599,6 +670,11 @@ class DashboardViewModel(application: Application, private val savedState: Saved
         updatedFood: Foodstuff? = null,
         onResult: (DiaryEditResult) -> Unit
     ) {
+        val sourceDateStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+        repository.invalidateDiaryCache(sourceDateStr)
+        if (request.date.isNotBlank() && request.date != sourceDateStr) {
+            repository.invalidateDiaryCache(request.date)
+        }
         if (updatedFood != null) {
             applyOptimisticFoodEdit(
                 oldEntryId = oldEntryId,
@@ -609,7 +685,14 @@ class DashboardViewModel(application: Application, private val savedState: Saved
         }
         viewModelScope.launch {
             val result = repository.editCustomFoodEntry(oldEntryId, request)
-            loadDailyData(silent = true)
+            repository.invalidateDiaryCache(sourceDateStr)
+            if (request.date.isNotBlank() && request.date != sourceDateStr) {
+                repository.invalidateDiaryCache(request.date)
+            }
+            val currentSelectedStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+            if (currentSelectedStr == sourceDateStr || currentSelectedStr == request.date) {
+                loadDailyData(silent = true)
+            }
             onResult(result)
         }
     }
@@ -622,8 +705,15 @@ class DashboardViewModel(application: Application, private val savedState: Saved
         }
         viewModelScope.launch {
             val resp = repository.addCustomFood(request)
+            repository.invalidateDiaryCache(currentDateStr)
+            if (request.date.isNotBlank() && request.date != currentDateStr) {
+                repository.invalidateDiaryCache(request.date)
+            }
             val success = resp.code == 0 || resp.code == null
-            loadDailyData(silent = true)
+            val currentSelectedStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+            if (currentSelectedStr == currentDateStr || currentSelectedStr == request.date) {
+                loadDailyData(silent = true)
+            }
             onResult(success)
         }
     }
@@ -781,13 +871,27 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                         allSuccess = false
                     }
                 }
-                loadDailyData(silent = true)
+                repository.invalidateDiaryCache(currentDateStr)
+                if (dateToUse != currentDateStr) {
+                    repository.invalidateDiaryCache(dateToUse)
+                }
+                val currentSelectedStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+                if (currentSelectedStr == currentDateStr || currentSelectedStr == dateToUse) {
+                    loadDailyData(silent = true)
+                }
                 onComplete?.invoke(allSuccess)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 Log.e("NutriusPrime", "cloneEntries error: ${e.message}", e)
                 DebugLogger.addActionLog("cloneEntries error: ${e.message}")
-                loadDailyData(silent = true)
+                repository.invalidateDiaryCache(currentDateStr)
+                if (dateToUse != currentDateStr) {
+                    repository.invalidateDiaryCache(dateToUse)
+                }
+                val currentSelectedStr = _selectedDate.value.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+                if (currentSelectedStr == currentDateStr || currentSelectedStr == dateToUse) {
+                    loadDailyData(silent = true)
+                }
                 onComplete?.invoke(false)
             }
         }
@@ -901,8 +1005,10 @@ class DashboardViewModel(application: Application, private val savedState: Saved
                 repository.getEnrichedDailySummary(dateStr, withMeals)
             },
             onSuccess = { (summary, diaryResponse) ->
-                _uiState.value = DashboardUiState.Success(date, summary, diaryResponse)
-                updateNotificationIfToday(summary, date)
+                if (_selectedDate.value == date) {
+                    _uiState.value = DashboardUiState.Success(date, summary, diaryResponse)
+                    updateNotificationIfToday(summary, date)
+                }
                 if (date.isBefore(app.calendar.refresh().date)) {
                     try {
                         healthConnectManager.syncDailySummary(summary, syncDate, version)
