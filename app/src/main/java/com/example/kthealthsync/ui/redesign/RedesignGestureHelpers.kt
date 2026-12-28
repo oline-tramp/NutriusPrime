@@ -224,3 +224,34 @@ internal fun resolveMealDropTarget(
     return RedesignDropTarget(mealId = mealId, action = action, isValid = isValid)
 }
 
+internal enum class EnergyGoalZone {
+    UNDER_GOAL,
+    ON_TARGET,
+    SLIGHTLY_OVER,
+    OVER_GOAL
+}
+
+/**
+ * Classifies daily calorie intake relative to the user's goal with a humane tolerance band:
+ * - Below goal -> UNDER_GOAL (calm remaining kcal, Mint ring)
+ * - 100%..105% (e.g. 3002 / 3000 kcal, +2 kcal) -> ON_TARGET (Mint ring, no red alarm)
+ * - 105%..112% -> SLIGHTLY_OVER (soft amber warning)
+ * - >112% -> OVER_GOAL (Danger accent)
+ */
+internal fun classifyEnergyGoalZone(
+    kcal: Double,
+    goalKcal: Double,
+    onTargetToleranceRatio: Double = 0.05,
+    slightOverToleranceRatio: Double = 0.12
+): EnergyGoalZone {
+    val goalInt = kotlin.math.round(goalKcal).toLong()
+    val eatenInt = kotlin.math.round(kcal).toLong()
+    if (goalInt <= 0L || eatenInt < goalInt) return EnergyGoalZone.UNDER_GOAL
+    val overRatio = (kcal - goalKcal) / goalKcal
+    return when {
+        overRatio <= onTargetToleranceRatio -> EnergyGoalZone.ON_TARGET
+        overRatio <= slightOverToleranceRatio -> EnergyGoalZone.SLIGHTLY_OVER
+        else -> EnergyGoalZone.OVER_GOAL
+    }
+}
+

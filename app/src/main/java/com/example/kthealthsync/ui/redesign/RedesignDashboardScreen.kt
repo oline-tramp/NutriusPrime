@@ -1422,10 +1422,35 @@ private fun HeroEnergyMacroCard(
     val kcal = round(summary.kcal).toLong()
     val goalKcal = round(goals.kcal).toLong()
     val diff = goalKcal - kcal
-    val isOver = goalKcal > 0 && diff < 0
+    val zone = classifyEnergyGoalZone(kcal = summary.kcal, goalKcal = goals.kcal)
     val progress = if (goals.kcal > 0) (summary.kcal / goals.kcal).toFloat().coerceIn(0f, 1f) else 0f
     val pct = if (goals.kcal > 0) round(summary.kcal / goals.kcal * 100.0).toLong() else 0L
-    val ringColor = if (isOver) RedesignColors.Danger else RedesignColors.Mint
+    val ringColor = when (zone) {
+        EnergyGoalZone.UNDER_GOAL, EnergyGoalZone.ON_TARGET -> RedesignColors.Mint
+        EnergyGoalZone.SLIGHTLY_OVER -> RedesignColors.Warn
+        EnergyGoalZone.OVER_GOAL -> RedesignColors.Danger
+    }
+    val statusLabel = when {
+        goalKcal <= 0 -> strings.eatenLabel
+        zone == EnergyGoalZone.UNDER_GOAL -> strings.remainingLabel
+        zone == EnergyGoalZone.ON_TARGET -> strings.onTargetLabel
+        else -> strings.overGoalLabel
+    }
+    val statusColor = when (zone) {
+        EnergyGoalZone.UNDER_GOAL -> RedesignColors.TextSecondary
+        EnergyGoalZone.ON_TARGET -> RedesignColors.Mint
+        EnergyGoalZone.SLIGHTLY_OVER -> RedesignColors.Warn
+        EnergyGoalZone.OVER_GOAL -> RedesignColors.Danger
+    }
+    val primaryNumberText = when {
+        goalKcal <= 0 -> "$kcal"
+        diff < 0 -> "+${abs(diff)}"
+        else -> "$diff"
+    }
+    val primaryNumberColor = when (zone) {
+        EnergyGoalZone.OVER_GOAL -> RedesignColors.Danger
+        else -> RedesignColors.TextPrimary
+    }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -1453,21 +1478,17 @@ private fun HeroEnergyMacroCard(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (goalKcal > 0) {
-                            if (isOver) strings.overGoalLabel else strings.remainingLabel
-                        } else strings.eatenLabel,
+                        text = statusLabel,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (isOver) RedesignColors.Danger else RedesignColors.TextSecondary
+                        color = statusColor
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (goalKcal > 0) {
-                                if (isOver) "+${abs(diff)}" else "$diff"
-                            } else "$kcal",
+                            text = primaryNumberText,
                             fontSize = 30.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isOver) RedesignColors.Danger else RedesignColors.TextPrimary,
+                            color = primaryNumberColor,
                             style = TextStyle(fontFeatureSettings = "tnum"),
                             modifier = Modifier.alignByBaseline()
                         )
@@ -1667,12 +1688,12 @@ private fun MicronutrientTelemetryGrid(
     val fiberSuffix = if (goals.fiber > 0) "/${goals.fiber.toInt()}g" else "g"
     val fiberProg = if (goals.fiber > 0) (summary.fiber / goals.fiber).toFloat() else 0f
 
-    val sugarOver = goals.sugar > 0 && summary.sugar > goals.sugar
+    val sugarOver = goals.sugar > 0 && summary.sugar > goals.sugar * 1.10
     val sugarPrimary = "${summary.sugar.toInt()}"
     val sugarSuffix = if (goals.sugar > 0) "/${goals.sugar.toInt()}g" else "g"
     val sugarProg = if (goals.sugar > 0) (summary.sugar / goals.sugar).toFloat() else 0f
 
-    val saltOver = goals.salt > 0 && summary.salt > goals.salt
+    val saltOver = goals.salt > 0 && summary.salt > goals.salt * 1.10
     val saltPrimary = String.format(Locale.US, "%.1f", summary.salt)
     val saltSuffix = if (goals.salt > 0) String.format(Locale.US, "/%.1fg", goals.salt) else "g"
     val saltProg = if (goals.salt > 0) (summary.salt / goals.salt).toFloat() else 0f
@@ -1793,8 +1814,8 @@ private fun TelemetryTile(
     onClick: () -> Unit
 ) {
     val tileShape = RoundedCornerShape(12.dp)
-    val bgColor = if (isAlert) RedesignColors.DangerBg else RedesignColors.Card
-    val borderColor = if (isAlert) RedesignColors.Danger.copy(alpha = 0.55f) else RedesignColors.Border
+    val bgColor = if (isAlert) RedesignColors.Danger.copy(alpha = 0.08f) else RedesignColors.Card
+    val borderColor = if (isAlert) RedesignColors.Danger.copy(alpha = 0.36f) else RedesignColors.Border
 
     Column(
         modifier = modifier

@@ -282,4 +282,22 @@ class RedesignGestureHelpersTest {
         )
         assertEquals(null, outside)
     }
+
+    @Test
+    fun classifyEnergyGoalZone_treatsSmallOveragesLikePlus2KcalAsOnTarget() {
+        // Under goal
+        assertEquals(EnergyGoalZone.UNDER_GOAL, classifyEnergyGoalZone(2500.0, 3000.0))
+        // Unset goal
+        assertEquals(EnergyGoalZone.UNDER_GOAL, classifyEnergyGoalZone(2500.0, 0.0))
+        // Exact goal & +2 kcal (3002 / 3000 = 100.07%) must be ON_TARGET, NOT red alarm
+        assertEquals(EnergyGoalZone.ON_TARGET, classifyEnergyGoalZone(3000.0, 3000.0))
+        assertEquals(EnergyGoalZone.ON_TARGET, classifyEnergyGoalZone(3002.0, 3000.0))
+        // Boundary +5% (3150 / 3000)
+        assertEquals(EnergyGoalZone.ON_TARGET, classifyEnergyGoalZone(3150.0, 3000.0))
+        // Slight surplus (+5%..+12%): soft amber warning
+        assertEquals(EnergyGoalZone.SLIGHTLY_OVER, classifyEnergyGoalZone(3200.0, 3000.0))
+        assertEquals(EnergyGoalZone.SLIGHTLY_OVER, classifyEnergyGoalZone(3360.0, 3000.0))
+        // Significant surplus (>+12%): danger accent
+        assertEquals(EnergyGoalZone.OVER_GOAL, classifyEnergyGoalZone(3400.0, 3000.0))
+    }
 }
