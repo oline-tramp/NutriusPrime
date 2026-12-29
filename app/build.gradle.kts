@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.kthealthsync"
         minSdk = 26
         targetSdk = 34
-        versionCode = 102
-        versionName = "2.67"
+        versionCode = 103
+        versionName = "2.68"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

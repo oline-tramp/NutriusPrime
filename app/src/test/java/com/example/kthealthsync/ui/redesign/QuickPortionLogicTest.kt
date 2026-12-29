@@ -95,4 +95,24 @@ class QuickPortionLogicTest {
         assertEquals("Fiber", QuickPortionLogic.stripEmojiPrefix("🌾 Fiber"))
         assertEquals("Protein", QuickPortionLogic.stripEmojiPrefix("Protein"))
     }
+
+    @Test
+    fun resolveAddSheetPrimaryAction_usesSingleLogWhenPlateEmptyAndBatchLogWhenPlateActive() {
+        assertEquals(
+            QuickPortionLogic.AddSheetPrimaryAction.LOG_SINGLE,
+            QuickPortionLogic.resolveAddSheetPrimaryAction(stagedPlateCount = 0, canAddAndLogPlate = true)
+        )
+        assertEquals(
+            QuickPortionLogic.AddSheetPrimaryAction.ADD_AND_LOG_PLATE,
+            QuickPortionLogic.resolveAddSheetPrimaryAction(stagedPlateCount = 1, canAddAndLogPlate = true)
+        )
+        assertEquals(
+            QuickPortionLogic.AddSheetPrimaryAction.ADD_AND_LOG_PLATE,
+            QuickPortionLogic.resolveAddSheetPrimaryAction(stagedPlateCount = 4, canAddAndLogPlate = true)
+        )
+        assertEquals(
+            QuickPortionLogic.AddSheetPrimaryAction.LOG_SINGLE,
+            QuickPortionLogic.resolveAddSheetPrimaryAction(stagedPlateCount = 2, canAddAndLogPlate = false)
+        )
+    }
 }

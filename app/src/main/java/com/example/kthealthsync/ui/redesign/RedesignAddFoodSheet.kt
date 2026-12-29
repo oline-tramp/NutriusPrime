@@ -56,8 +56,10 @@ fun RedesignAddFoodSheet(
     currentSalt: Double,
     nutrientGoals: NutrientGoals,
     viewModel: SearchViewModel,
+    stagedPlateCount: Int = 0,
     onDismiss: () -> Unit,
     onAddToPlate: ((StagedPlateItem, mealTimeGuid: String) -> Unit)? = null,
+    onAddAndLogPlate: ((StagedPlateItem, mealTimeGuid: String) -> Unit)? = null,
     onSuccess: (AddedFoodInfo) -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -232,6 +234,35 @@ fun RedesignAddFoodSheet(
             unitTitle = unitTitle,
             multiplier = mult,
             amount = inputVal
+        )
+    }
+
+    fun buildStagedPlateItem(inputVal: Double): StagedPlateItem {
+        val unitTitle = selectedUnit?.title?.takeIf { it.isNotBlank() } ?: "1 g"
+        val displayUnit = QuickPortionLogic.formatDisplayUnit(inputVal, unitTitle)
+        val portionToSave = buildLastPortion(inputVal)
+        val mealPortion = personalMealForm?.let { form ->
+            selectedUnit?.id?.let { unitId ->
+                runCatching { form.portion(unitId, inputVal, date, selectedTimeGuid) }.getOrNull()
+            }
+        }
+        val finalFactor = (inputVal * mult) / 100.0
+        return StagedPlateItem(
+            foodId = item.id,
+            title = item.title ?: "",
+            unitStr = displayUnit,
+            kcal = mealPortion?.kcal ?: (finalFactor * itemKcalPer100),
+            protein = mealPortion?.protein ?: (proteinPer100 * finalFactor),
+            carbs = mealPortion?.carbs ?: (carbsPer100 * finalFactor),
+            fat = mealPortion?.fat ?: (fatPer100 * finalFactor),
+            fiber = mealPortion?.fiber ?: (fiberPer100 * finalFactor),
+            sugar = if (isPersonalMeal) 0.0 else sugarPer100 * finalFactor,
+            salt = if (isPersonalMeal) 0.0 else saltPer100 * finalFactor,
+            lastPortion = portionToSave,
+            standardRequest = if (isPersonalMeal) null else buildStandardRequest(inputVal),
+            personalMealForm = if (isPersonalMeal) personalMealForm else null,
+            personalMealUnitId = if (isPersonalMeal) selectedUnit?.id else null,
+            personalMealAmount = if (isPersonalMeal) inputVal else null
         )
     }
 
@@ -515,9 +546,13 @@ fun RedesignAddFoodSheet(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Footer CTAs: [+ To plate] and [Log now]
+                // Footer CTAs: [+ To plate] and [Log now] (or [Log all (N+1)] when plate is active)
                 val actionEnabled = !isSubmitting && !isLoadingOptions && selectedUnit != null && !isAmountInvalid &&
                     (!isPersonalMeal || personalMealForm != null)
+                val primaryAction = QuickPortionLogic.resolveAddSheetPrimaryAction(
+                    stagedPlateCount = stagedPlateCount,
+                    canAddAndLogPlate = onAddAndLogPlate != null
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -527,33 +562,14 @@ fun RedesignAddFoodSheet(
                         OutlinedButton(
                             onClick = {
                                 val inputVal = resolveSubmitAmount() ?: return@OutlinedButton
-                                val unitTitle = selectedUnit?.title?.takeIf { it.isNotBlank() } ?: "1 g"
-                                val displayUnit = QuickPortionLogic.formatDisplayUnit(inputVal, unitTitle)
-                                val portionToSave = buildLastPortion(inputVal)
-                                item.id?.let { viewModel.saveLastFoodPortion(it, portionToSave) }
-
-                                val staged = StagedPlateItem(
-                                    foodId = item.id,
-                                    title = item.title ?: "",
-                                    unitStr = displayUnit,
-                                    kcal = addedKcal,
-                                    protein = addedProtein,
-                                    carbs = addedCarbs,
-                                    fat = addedFat,
-                                    fiber = addedFiber,
-                                    sugar = addedSugar,
-                                    salt = addedSalt,
-                                    lastPortion = portionToSave,
-                                    standardRequest = if (isPersonalMeal) null else buildStandardRequest(inputVal),
-                                    personalMealForm = if (isPersonalMeal) personalMealForm else null,
-                                    personalMealUnitId = if (isPersonalMeal) selectedUnit?.id else null,
-                                    personalMealAmount = if (isPersonalMeal) inputVal else null
-                                )
+                                val staged = buildStagedPlateItem(inputVal)
+                                item.id?.let { id -> staged.lastPortion?.let { viewModel.saveLastFoodPortion(id, it) } }
                                 onAddToPlate(staged, selectedTimeGuid)
                             },
                             enabled = actionEnabled,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, RedesignColors.MintBorder),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = RedesignColors.Mint
                             ),
@@ -563,6 +579,7 @@ fun RedesignAddFoodSheet(
                         ) {
                             Text(
                                 text = strings.addToPlateAction,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -573,52 +590,59 @@ fun RedesignAddFoodSheet(
                     Button(
                         onClick = {
                             val inputVal = resolveSubmitAmount() ?: return@Button
-                            coroutineScope.launch {
-                                isSubmitting = true
-                                errorMsg = null
-                                try {
-                                    val unitTitle = selectedUnit?.title?.takeIf { it.isNotBlank() } ?: "1 g"
-                                    val mealPortion = personalMealForm?.portion(
-                                        requireNotNull(selectedUnit?.id),
-                                        inputVal,
-                                        date,
-                                        selectedTimeGuid
-                                    )
-                                    val response = if (mealPortion != null) {
-                                        viewModel.addPersonalMeal(mealPortion.request)
-                                    } else {
-                                        viewModel.addFood(buildStandardRequest(inputVal))
-                                    }
-                                    if (response.code == 0 || response.code == null) {
-                                        item.id?.let { viewModel.saveLastFoodPortion(it, buildLastPortion(inputVal)) }
-                                        val displayUnit = QuickPortionLogic.formatDisplayUnit(inputVal, unitTitle)
-                                        val finalFactor = (inputVal * mult) / 100.0
-                                        val addedInfo = AddedFoodInfo(
-                                            title = item.title ?: "",
-                                            kcal = mealPortion?.kcal ?: (finalFactor * itemKcalPer100),
-                                            protein = mealPortion?.protein ?: (proteinPer100 * finalFactor),
-                                            carbs = mealPortion?.carbs ?: (carbsPer100 * finalFactor),
-                                            fat = mealPortion?.fat ?: (fatPer100 * finalFactor),
-                                            fiber = mealPortion?.fiber ?: (fiberPer100 * finalFactor),
-                                            sugar = if (isPersonalMeal) 0.0 else sugarPer100 * finalFactor,
-                                            salt = if (isPersonalMeal) 0.0 else saltPer100 * finalFactor,
-                                            unitStr = displayUnit,
-                                            mealTimeId = selectedTimeGuid
+                            if (primaryAction == QuickPortionLogic.AddSheetPrimaryAction.ADD_AND_LOG_PLATE) {
+                                val staged = buildStagedPlateItem(inputVal)
+                                item.id?.let { id -> staged.lastPortion?.let { viewModel.saveLastFoodPortion(id, it) } }
+                                onAddAndLogPlate?.invoke(staged, selectedTimeGuid)
+                            } else {
+                                coroutineScope.launch {
+                                    isSubmitting = true
+                                    errorMsg = null
+                                    try {
+                                        val unitTitle = selectedUnit?.title?.takeIf { it.isNotBlank() } ?: "1 g"
+                                        val mealPortion = personalMealForm?.portion(
+                                            requireNotNull(selectedUnit?.id),
+                                            inputVal,
+                                            date,
+                                            selectedTimeGuid
                                         )
-                                        onSuccess(addedInfo)
-                                    } else {
-                                        errorMsg = response.message ?: "Failed with code ${response.code}"
+                                        val response = if (mealPortion != null) {
+                                            viewModel.addPersonalMeal(mealPortion.request)
+                                        } else {
+                                            viewModel.addFood(buildStandardRequest(inputVal))
+                                        }
+                                        if (response.code == 0 || response.code == null) {
+                                            item.id?.let { viewModel.saveLastFoodPortion(it, buildLastPortion(inputVal)) }
+                                            val displayUnit = QuickPortionLogic.formatDisplayUnit(inputVal, unitTitle)
+                                            val finalFactor = (inputVal * mult) / 100.0
+                                            val addedInfo = AddedFoodInfo(
+                                                title = item.title ?: "",
+                                                kcal = mealPortion?.kcal ?: (finalFactor * itemKcalPer100),
+                                                protein = mealPortion?.protein ?: (proteinPer100 * finalFactor),
+                                                carbs = mealPortion?.carbs ?: (carbsPer100 * finalFactor),
+                                                fat = mealPortion?.fat ?: (fatPer100 * finalFactor),
+                                                fiber = mealPortion?.fiber ?: (fiberPer100 * finalFactor),
+                                                sugar = if (isPersonalMeal) 0.0 else sugarPer100 * finalFactor,
+                                                salt = if (isPersonalMeal) 0.0 else saltPer100 * finalFactor,
+                                                unitStr = displayUnit,
+                                                mealTimeId = selectedTimeGuid
+                                            )
+                                            onSuccess(addedInfo)
+                                        } else {
+                                            errorMsg = response.message ?: "Failed with code ${response.code}"
+                                        }
+                                    } catch (e: Exception) {
+                                        if (e is CancellationException) throw e
+                                        errorMsg = e.message ?: strings.saveError
+                                    } finally {
+                                        isSubmitting = false
                                     }
-                                } catch (e: Exception) {
-                                    if (e is CancellationException) throw e
-                                    errorMsg = e.message ?: strings.saveError
-                                } finally {
-                                    isSubmitting = false
                                 }
                             }
                         },
                         enabled = actionEnabled,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = RedesignColors.Mint,
                             contentColor = Color(0xFF061511)
@@ -634,8 +658,14 @@ fun RedesignAddFoodSheet(
                                 color = Color(0xFF061511)
                             )
                         } else {
+                            val primaryLabel = if (primaryAction == QuickPortionLogic.AddSheetPrimaryAction.ADD_AND_LOG_PLATE) {
+                                String.format(strings.logAllPlateFormat, stagedPlateCount + 1)
+                            } else {
+                                strings.logNowAction
+                            }
                             Text(
-                                text = strings.logNowAction,
+                                text = primaryLabel,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis

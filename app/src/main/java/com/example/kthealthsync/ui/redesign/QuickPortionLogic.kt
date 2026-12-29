@@ -136,4 +136,22 @@ object QuickPortionLogic {
         val hasLetterOrDigit = prefix.any { it.isLetterOrDigit() }
         return if (!hasLetterOrDigit) label.substring(idx + 1).trim() else label.trim()
     }
+
+    enum class AddSheetPrimaryAction {
+        /** Plate is empty: primary CTA logs only the current food and returns to the diary. */
+        LOG_SINGLE,
+        /** Plate already has items: primary CTA adds the current food and logs the whole plate. */
+        ADD_AND_LOG_PLATE
+    }
+
+    fun resolveAddSheetPrimaryAction(
+        stagedPlateCount: Int,
+        canAddAndLogPlate: Boolean
+    ): AddSheetPrimaryAction {
+        return if (stagedPlateCount > 0 && canAddAndLogPlate) {
+            AddSheetPrimaryAction.ADD_AND_LOG_PLATE
+        } else {
+            AddSheetPrimaryAction.LOG_SINGLE
+        }
+    }
 }

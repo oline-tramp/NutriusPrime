@@ -110,6 +110,7 @@ fun RedesignSearchScreen(
         mutableStateOf(preselectedMealTimeGuid ?: MealTimeUtils.getDefaultMealTimeGuid(date, timeOptions))
     }
     var stagedItems by remember { mutableStateOf<List<StagedPlateItem>>(emptyList()) }
+    var previouslyLoggedPlateInfos by remember { mutableStateOf<List<AddedFoodInfo>>(emptyList()) }
     var isLoggingPlate by remember { mutableStateOf(false) }
     var showPlateMealPicker by remember { mutableStateOf(false) }
     var quickAddingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -308,11 +309,14 @@ fun RedesignSearchScreen(
         }
     }
 
-    fun submitPlate() {
-        if (stagedItems.isEmpty() || isLoggingPlate) return
+    fun submitPlate(
+        itemsToSubmit: List<StagedPlateItem> = stagedItems,
+        targetMealGuid: String = plateMealGuid
+    ) {
+        if (itemsToSubmit.isEmpty() || isLoggingPlate) return
         coroutineScope.launch {
             isLoggingPlate = true
-            val snapshot = stagedItems.toList()
+            val snapshot = itemsToSubmit.toList()
             val succeededInfos = mutableListOf<AddedFoodInfo>()
             val remaining = mutableListOf<StagedPlateItem>()
 
@@ -324,14 +328,14 @@ fun RedesignSearchScreen(
                                 entry.personalMealUnitId,
                                 entry.personalMealAmount,
                                 date,
-                                plateMealGuid
+                                targetMealGuid
                             )
                             viewModel.addPersonalMeal(portion.request)
                         }
                         entry.standardRequest != null -> {
                             val req = entry.standardRequest.copy(
                                 date = date,
-                                diaryTimeGuid = plateMealGuid
+                                diaryTimeGuid = targetMealGuid
                             )
                             viewModel.addFood(req)
                         }
@@ -347,7 +351,7 @@ fun RedesignSearchScreen(
                     entry.foodId?.let { id ->
                         entry.lastPortion?.let { viewModel.saveLastFoodPortion(id, it) }
                     }
-                    succeededInfos.add(entry.toAddedFoodInfo(plateMealGuid))
+                    succeededInfos.add(entry.toAddedFoodInfo(targetMealGuid))
                 } else {
                     remaining.add(entry)
                 }
@@ -355,20 +359,20 @@ fun RedesignSearchScreen(
 
             isLoggingPlate = false
             stagedItems = remaining
+            val allLoggedInfos = previouslyLoggedPlateInfos + succeededInfos
 
             if (remaining.isEmpty()) {
+                previouslyLoggedPlateInfos = emptyList()
                 keyboardController?.hide()
                 viewModel.clearSearch()
-                onFoodsAdded(succeededInfos)
+                onFoodsAdded(allLoggedInfos)
             } else {
+                previouslyLoggedPlateInfos = allLoggedInfos
                 Toast.makeText(
                     context,
                     String.format(strings.platePartialErrorFormat, succeededInfos.size, snapshot.size),
                     Toast.LENGTH_LONG
                 ).show()
-                if (succeededInfos.isNotEmpty()) {
-                    onFoodsAdded(succeededInfos)
-                }
             }
         }
     }
@@ -388,7 +392,13 @@ fun RedesignSearchScreen(
                     keyboardController?.hide()
                     draftModel.select(null)
                     viewModel.clearSearch()
-                    onBack()
+                    if (previouslyLoggedPlateInfos.isNotEmpty()) {
+                        val logged = previouslyLoggedPlateInfos
+                        previouslyLoggedPlateInfos = emptyList()
+                        onFoodsAdded(logged)
+                    } else {
+                        onBack()
+                    }
                 }) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
@@ -966,6 +976,7 @@ fun RedesignSearchScreen(
             currentSalt = currentSalt + stagedSalt,
             nutrientGoals = nutrientGoals,
             viewModel = viewModel,
+            stagedPlateCount = stagedItems.size,
             onDismiss = { showAddSheet = false },
             onAddToPlate = { staged, chosenMealGuid ->
                 plateMealGuid = chosenMealGuid
@@ -973,6 +984,14 @@ fun RedesignSearchScreen(
                 showAddSheet = false
                 draftSelection?.let { draftModel.remove(it.id) }
                 Toast.makeText(context, strings.addedToPlateToast, Toast.LENGTH_SHORT).show()
+            },
+            onAddAndLogPlate = { staged, chosenMealGuid ->
+                plateMealGuid = chosenMealGuid
+                val nextItems = stagedItems + staged
+                stagedItems = nextItems
+                showAddSheet = false
+                draftSelection?.let { draftModel.remove(it.id) }
+                submitPlate(itemsToSubmit = nextItems, targetMealGuid = chosenMealGuid)
             },
             onSuccess = { info ->
                 keyboardController?.hide()
