@@ -17,8 +17,11 @@ data class GitHubRelease(
     @SerializedName("published_at") val publishedAt: String?,
     @SerializedName("assets") val assets: List<GitHubAsset>?
 ) {
+    val phoneApkDownloadUrl: String?
+        get() = assets?.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) && !it.name.contains("wear", ignoreCase = true) }?.browserDownloadUrl
+
     val apkDownloadUrl: String
-        get() = assets?.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) && !it.name.contains("wear", ignoreCase = true) }?.browserDownloadUrl ?: htmlUrl
+        get() = phoneApkDownloadUrl ?: htmlUrl
 
     val wearApkDownloadUrl: String?
         get() = assets?.firstOrNull { it.name.contains("wear", ignoreCase = true) && it.name.endsWith(".apk", ignoreCase = true) }?.browserDownloadUrl

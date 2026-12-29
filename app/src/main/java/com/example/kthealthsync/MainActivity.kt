@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         dashboardViewModel.onResume()
+        AppUpdateManager.getInstance(applicationContext).checkForUpdates(force = false)
         lifecycleScope.launch(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             if (now - lastWatchSyncMs < WATCH_SYNC_INTERVAL_MS) return@launch
@@ -180,10 +181,6 @@ class MainActivity : ComponentActivity() {
                         val updateState by updateManager.updateState.collectAsState()
                         val showUpdatePrompt by updateManager.showPrompt.collectAsState()
                         val downloadState by updateManager.downloadState.collectAsState()
-
-                        LaunchedEffect(Unit) {
-                            updateManager.checkForUpdates(force = false)
-                        }
 
                         val pendingAction by pendingIntentAction.collectAsState()
                         LaunchedEffect(pendingAction) {

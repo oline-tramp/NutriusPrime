@@ -12,18 +12,42 @@ import com.example.kthealthsync.data.remote.GitHubReleaseService
 import com.example.kthealthsync.domain.util.VersionComparator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+internal interface UpdatePreferencesStore {
+    suspend fun getCachedUpdateTag(): String
+    suspend fun getCachedUpdateUrl(): String
+    suspend fun getDismissedUpdateTag(): String
+    suspend fun getLastUpdateCheckTime(): Long
+    suspend fun saveCachedUpdate(tag: String, url: String)
+    suspend fun saveDismissedUpdateTag(tag: String)
+    suspend fun saveLastUpdateCheckTime(timestampMs: Long)
+}
+
+private class PreferencesManagerUpdateStore(
+    private val prefs: PreferencesManager
+) : UpdatePreferencesStore {
+    override suspend fun getCachedUpdateTag(): String = prefs.cachedUpdateTagFlow.first()
+    override suspend fun getCachedUpdateUrl(): String = prefs.cachedUpdateUrlFlow.first()
+    override suspend fun getDismissedUpdateTag(): String = prefs.dismissedUpdateTagFlow.first()
+    override suspend fun getLastUpdateCheckTime(): Long = prefs.lastUpdateCheckTimeFlow.first()
+    override suspend fun saveCachedUpdate(tag: String, url: String) = prefs.saveCachedUpdate(tag, url)
+    override suspend fun saveDismissedUpdateTag(tag: String) = prefs.saveDismissedUpdateTag(tag)
+    override suspend fun saveLastUpdateCheckTime(timestampMs: Long) = prefs.saveLastUpdateCheckTime(timestampMs)
+}
 
 sealed interface AppUpdateState {
     object Idle : AppUpdateState
@@ -44,12 +68,25 @@ sealed interface DownloadState {
     data class Error(val message: String) : DownloadState
 }
 
-class AppUpdateManager(
-    private val preferencesManager: PreferencesManager,
+class AppUpdateManager internal constructor(
+    private val store: UpdatePreferencesStore,
     private val releaseService: GitHubReleaseService = GitHubReleaseService.create(),
     private val currentVersion: String = BuildConfig.VERSION_NAME,
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+    private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
+    constructor(
+        preferencesManager: PreferencesManager,
+        releaseService: GitHubReleaseService = GitHubReleaseService.create(),
+        currentVersion: String = BuildConfig.VERSION_NAME,
+        scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    ) : this(
+        store = PreferencesManagerUpdateStore(preferencesManager),
+        releaseService = releaseService,
+        currentVersion = currentVersion,
+        scope = scope
+    )
+
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
 
@@ -59,49 +96,63 @@ class AppUpdateManager(
     private val _downloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
     val downloadState: StateFlow<DownloadState> = _downloadState.asStateFlow()
 
-    init {
-        scope.launch {
-            try {
-                val cachedTag = preferencesManager.cachedUpdateTagFlow.first()
-                val cachedUrl = preferencesManager.cachedUpdateUrlFlow.first()
-                val dismissedTag = preferencesManager.dismissedUpdateTagFlow.first()
+    private val checkMutex = Mutex()
+    private val initJob: Job = scope.launch {
+        try {
+            val cachedTag = store.getCachedUpdateTag()
+            val cachedUrl = store.getCachedUpdateUrl()
+            val dismissedTag = store.getDismissedUpdateTag()
 
-                if (cachedTag.isNotBlank()) {
-                    if (VersionComparator.isNewer(currentVersion, cachedTag)) {
-                        val displayVer = VersionComparator.formatDisplayVersion(cachedTag)
-                        _updateState.value = AppUpdateState.Available(
-                            release = GitHubRelease(
-                                tagName = cachedTag,
-                                name = null,
-                                body = null,
-                                htmlUrl = cachedUrl,
-                                publishedAt = null,
-                                assets = null
-                            ),
-                            displayVersion = displayVer,
-                            downloadUrl = cachedUrl
-                        )
-                        if (dismissedTag != cachedTag) {
-                            _showPrompt.value = true
-                        }
-                    } else {
-                        // Already updated to this version or newer! Clear cache and banner
-                        Log.d(TAG, "Cached update $cachedTag already installed (current=$currentVersion). Clearing cache.")
-                        preferencesManager.saveCachedUpdate("", "")
-                        preferencesManager.saveDismissedUpdateTag("")
-                        _updateState.value = AppUpdateState.UpToDate
-                        _showPrompt.value = false
+            if (cachedTag.isNotBlank()) {
+                if (VersionComparator.isNewer(currentVersion, cachedTag) &&
+                    cachedUrl.endsWith(".apk", ignoreCase = true) &&
+                    isAllowedUpdateUrl(cachedUrl)
+                ) {
+                    val displayVer = VersionComparator.formatDisplayVersion(cachedTag)
+                    _updateState.value = AppUpdateState.Available(
+                        release = GitHubRelease(
+                            tagName = cachedTag,
+                            name = null,
+                            body = null,
+                            htmlUrl = cachedUrl,
+                            publishedAt = null,
+                            assets = null
+                        ),
+                        displayVersion = displayVer,
+                        downloadUrl = cachedUrl
+                    )
+                    if (dismissedTag != cachedTag) {
+                        _showPrompt.value = true
                     }
+                } else {
+                    // Already updated to this version or newer (or stale non-APK cache)
+                    logDebug("Cached update $cachedTag no longer valid (current=$currentVersion). Clearing cache.")
+                    store.saveCachedUpdate("", "")
+                    if (!VersionComparator.isNewer(currentVersion, cachedTag)) {
+                        store.saveDismissedUpdateTag("")
+                    }
+                    _updateState.value = AppUpdateState.Idle
+                    _showPrompt.value = false
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to load cached update", e)
             }
+        } catch (e: Exception) {
+            logError("Failed to load cached update", e)
+        }
+    }
+
+    private fun logDebug(message: String) {
+        runCatching { Log.d(TAG, message) }
+    }
+
+    private fun logError(message: String, throwable: Throwable? = null) {
+        runCatching {
+            if (throwable != null) Log.e(TAG, message, throwable) else Log.e(TAG, message)
         }
     }
 
     companion object {
         private const val TAG = "AppUpdateManager"
-        private const val CHECK_INTERVAL_MS = 15 * 60 * 1000L // 15 minutes
+        internal const val CHECK_INTERVAL_MS = 5 * 60 * 1000L // 5 minutes
         private val ALLOWED_DOWNLOAD_HOSTS = setOf(
             "github.com",
             "objects.githubusercontent.com",
@@ -145,60 +196,97 @@ class AppUpdateManager(
 
     fun checkForUpdates(force: Boolean = false) {
         scope.launch {
-            if (!force && _updateState.value !is AppUpdateState.Idle) {
-                val lastCheckTime = preferencesManager.lastUpdateCheckTimeFlow.first()
-                if (System.currentTimeMillis() - lastCheckTime < CHECK_INTERVAL_MS) {
-                    Log.d(TAG, "Skipping update check: last check was ${(System.currentTimeMillis() - lastCheckTime) / 1000}s ago")
-                    return@launch
+            checkForUpdatesNow(force)
+        }
+    }
+
+    internal suspend fun checkForUpdatesNow(force: Boolean = false) {
+        initJob.join()
+
+        if (force) {
+            checkMutex.lock()
+        } else if (!checkMutex.tryLock()) {
+            logDebug("Skipping background update check: another check is already in flight")
+            return
+        }
+
+        try {
+            val previousState = _updateState.value
+            if (!force && previousState !is AppUpdateState.Idle && previousState !is AppUpdateState.Error) {
+                val lastCheckTime = store.getLastUpdateCheckTime()
+                val elapsed = clock() - lastCheckTime
+                if (elapsed in 0 until CHECK_INTERVAL_MS) {
+                    logDebug("Skipping update check: last check was ${elapsed / 1000}s ago")
+                    return
                 }
             }
 
-            Log.d(TAG, "Starting update check (force=$force, currentVersion=$currentVersion)")
-            _updateState.value = AppUpdateState.Checking
+            logDebug("Starting update check (force=$force, currentVersion=$currentVersion)")
+            val shouldShowChecking = force || previousState is AppUpdateState.Idle || previousState is AppUpdateState.Error
+            if (shouldShowChecking) {
+                _updateState.value = AppUpdateState.Checking
+            }
+
             try {
                 val response = releaseService.getLatestRelease()
                 if (response.isSuccessful) {
                     val release = response.body()
-                    Log.d(TAG, "Received GitHub release: ${release?.tagName}")
-                    preferencesManager.saveLastUpdateCheckTime(System.currentTimeMillis())
+                    logDebug("Received GitHub release: ${release?.tagName}")
 
                     if (release != null && VersionComparator.isNewer(currentVersion, release.tagName)) {
+                        val downloadUrl = release.phoneApkDownloadUrl
+                        if (downloadUrl == null) {
+                            logDebug("Newer release ${release.tagName} has no phone APK asset yet; will retry later")
+                            if (shouldShowChecking) {
+                                _updateState.value = if (force) AppUpdateState.UpToDate else previousState
+                            }
+                            return
+                        }
+
+                        store.saveLastUpdateCheckTime(clock())
                         val displayVer = VersionComparator.formatDisplayVersion(release.tagName)
-                        val downloadUrl = release.apkDownloadUrl
-                        Log.d(TAG, "Newer version available: $displayVer, downloadUrl=$downloadUrl")
-                        preferencesManager.saveCachedUpdate(release.tagName, downloadUrl)
+                        logDebug("Newer version available: $displayVer, downloadUrl=$downloadUrl")
+                        store.saveCachedUpdate(release.tagName, downloadUrl)
                         _updateState.value = AppUpdateState.Available(
                             release = release,
                             displayVersion = displayVer,
                             downloadUrl = downloadUrl
                         )
 
-                        val dismissedTag = preferencesManager.dismissedUpdateTagFlow.first()
+                        val dismissedTag = store.getDismissedUpdateTag()
                         if (force || dismissedTag != release.tagName) {
-                            Log.d(TAG, "Displaying update prompt banner")
+                            logDebug("Displaying update prompt banner")
                             _showPrompt.value = true
                         } else {
-                            Log.d(TAG, "Update prompt dismissed previously for $dismissedTag")
+                            logDebug("Update prompt dismissed previously for $dismissedTag")
                         }
                     } else {
-                        Log.d(TAG, "App is up to date (current=$currentVersion, remote=${release?.tagName})")
-                        preferencesManager.saveCachedUpdate("", "")
+                        store.saveLastUpdateCheckTime(clock())
+                        logDebug("App is up to date (current=$currentVersion, remote=${release?.tagName})")
+                        store.saveCachedUpdate("", "")
                         _updateState.value = AppUpdateState.UpToDate
                         _showPrompt.value = false
                     }
                 } else if (response.code() == 404) {
-                    Log.d(TAG, "GitHub release 404 (no releases found)")
-                    preferencesManager.saveLastUpdateCheckTime(System.currentTimeMillis())
+                    logDebug("GitHub release 404 (no releases found)")
+                    store.saveLastUpdateCheckTime(clock())
                     _updateState.value = AppUpdateState.UpToDate
                     _showPrompt.value = false
                 } else {
-                    Log.e(TAG, "GitHub release error HTTP ${response.code()}: ${response.message()}")
-                    _updateState.value = AppUpdateState.Error("HTTP ${response.code()}: ${response.message()}")
+                    logError("GitHub release error HTTP ${response.code()}: ${response.message()}")
+                    if (shouldShowChecking) {
+                        _updateState.value = AppUpdateState.Error("HTTP ${response.code()}: ${response.message()}")
+                    }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Update check failed: ${e.message}", e)
-                _updateState.value = AppUpdateState.Error(e.localizedMessage ?: "Network error")
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                logError("Update check failed: ${e.message}", e)
+                if (shouldShowChecking) {
+                    _updateState.value = AppUpdateState.Error(e.localizedMessage ?: "Network error")
+                }
             }
+        } finally {
+            checkMutex.unlock()
         }
     }
 
@@ -207,7 +295,7 @@ class AppUpdateManager(
         val state = _updateState.value
         if (state is AppUpdateState.Available) {
             scope.launch {
-                preferencesManager.saveDismissedUpdateTag(state.release.tagName)
+                store.saveDismissedUpdateTag(state.release.tagName)
             }
         }
     }
